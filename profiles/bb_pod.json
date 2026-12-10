@@ -1,0 +1,9 @@
+{
+  "name": "bb_pod",
+  "description": "DS2 BB Pod entity + component preset",
+  "roots": [
+    "31126:23506",
+    "31126:32393"
+  ],
+  "stateMachineProfiles": []
+}

@@ -1,0 +1,24 @@
+{
+  "name": "odradek",
+  "description": "DS2 Player Odradek Arm + Body composite entity preset",
+  "roots": [
+    "31126:88",
+    "31126:46497"
+  ],
+  "stateMachineProfiles": [
+    {
+      "componentType": "DSOdradekArmComponentResource",
+      "stateClassPrefix": "OdradekArmState",
+      "playAnimVtableOffset": "0x68",
+      "currentAnimFieldOffset": "0x9c",
+      "maxAnimIndex": 128
+    },
+    {
+      "componentType": "DSOdradekBodyComponentResource",
+      "stateClassPrefix": "OdradekBodyState",
+      "playAnimVtableOffset": "0x68",
+      "currentAnimFieldOffset": "0x9c",
+      "maxAnimIndex": 128
+    }
+  ]
+}

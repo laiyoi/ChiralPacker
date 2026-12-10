@@ -1,0 +1,17 @@
+bin/
+obj/
+.vs/
+.cache/
+out/
+output/
+*.user
+*.suo
+*.log
+
+# Downloaded external tool binaries (fetched via `chiralpacker setup-tools` or user-supplied)
+tools/vgmstream/
+tools/python/
+tools/edgeanim/
+tools/wwiser/*.pyz
+tools/wwiser/*.db3
+tools/wwiser/*.ini
