@@ -319,7 +319,7 @@ internal static class Program
         var crawl = EntityCrawler.Crawl(game, roots, new CrawlOptions(), Console.WriteLine);
         PackerJson.WriteFile(Path.Combine(targetRoot, "crawl_summary.json"), crawl);
 
-        Console.WriteLine("=== Step 2: Exporting raw root entity JSONs ===");
+        Console.WriteLine("=== Step 2: Exporting raw root entity JSONs, component logic & material reverse-refs ===");
         var rawEntDir = Path.Combine(targetRoot, "raw_entity_json");
         Directory.CreateDirectory(rawEntDir);
         foreach (var r in roots)
@@ -328,6 +328,7 @@ internal static class Program
             var file = Path.Combine(rawEntDir, $"{obj.Type.Name}_{r.GroupId}_{r.ObjectIndex}.json");
             File.WriteAllText(file, JsonExporter.Export(obj), PackerJson.Utf8NoBom);
         }
+        var logicRes = EntityLogicExporter.Export(game, crawl, targetRoot, Console.WriteLine);
 
         Console.WriteLine($"=== Step 3: Exporting packed DDS + PackingInfo-unpacked PNGs (normal Z=reconstruct{(flipNormalY ? ", flipY" : "")}{(excludeCommonPaint ? ", exclude-common-paint" : "")}{(sharedDir is not null ? $", shared={sharedDir}" : "")}) & materials.json ===");
         var texMat = TextureMaterialExporter.Export(game, crawl, targetRoot, new TextureExportOptions
@@ -339,7 +340,7 @@ internal static class Program
         }, Console.WriteLine);
 
         Console.WriteLine("=== Step 4: Exporting native .cast model & skeleton ===");
-        var model = ModelExporter.Export(game, crawl, texMat, targetRoot, bundleName, allLods: allLods, Console.WriteLine);
+        var model = ModelExporter.Export(game, crawl, texMat, targetRoot, bundleName, allLods: allLods, meshToPartName: logicRes.MeshIdToPartName, Console.WriteLine);
 
         Console.WriteLine("=== Step 4.5: Exporting VFX/Particle configs, RenderEffects & curves -> fx/ ===");
         var fxRes = FxExporter.Export(game, crawl, texMat, targetRoot, Console.WriteLine);
@@ -368,8 +369,8 @@ internal static class Program
         StateMachineExportResult? stateRes = null;
         if (!noExeAnalysis)
         {
-            Console.WriteLine("=== Step 7: Analyzing native DS2.exe state machines (profile-driven) ===");
-            stateRes = StateMachineExporter.Export(gameDir, profile, targetRoot, Console.WriteLine);
+            Console.WriteLine("=== Step 7: Analyzing native DS2.exe components, event-label Xrefs & state machines ===");
+            stateRes = StateMachineExporter.Export(gameDir, profile, logicRes.ComponentTypeNames, animRes?.DiscoveredEventLabels, targetRoot, Console.WriteLine);
         }
 
         Console.WriteLine("=== Step 8: Writing SHA-256 manifest.json ===");
@@ -381,6 +382,7 @@ internal static class Program
             new
             {
                 model,
+                entity_logic = new { logicRes.ComponentJsonsExported, logicRes.SemanticPropertiesExtracted, logicRes.MaterialReverseRefsFound },
                 textures = new { texMat.DdsExported, texMat.PngExported, texMat.UnpackedChannelPngs, texMat.FailedTextures, materials = texMat.MaterialsByShadingGroupId.Count },
                 fx = fxRes,
                 animations = animRes,
@@ -398,7 +400,7 @@ internal static class Program
         if (audioRes is not null)
             Console.WriteLine($"  Audio      : {audioRes.EventsFound} events, {audioRes.UniqueWemsExported} WEMs, {audioRes.PortableTxtpsExported} TXTPs, {audioRes.EventWavsRendered} WAVs ({audioRes.HapticWemsDetected} haptic stripped)");
         if (stateRes is not null)
-            Console.WriteLine($"  StateMach  : {stateRes.Status} ({stateRes.StatesExtracted} states)");
+            Console.WriteLine($"  NativeExe  : {stateRes.Status} ({stateRes.NativeComponentsDiscovered} C++ comps, {stateRes.EventLabelXrefsFound} event xrefs, {stateRes.StatesExtracted} profile states)");
 
         return 0;
     }

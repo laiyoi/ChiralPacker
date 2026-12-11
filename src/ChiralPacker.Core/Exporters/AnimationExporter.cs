@@ -11,7 +11,8 @@ public sealed record AnimationExportResult(
     int TotalAnimations,
     int SmdConverted,
     int RawEdgeSaved,
-    bool EdgeAnimToolchainAvailable);
+    bool EdgeAnimToolchainAvailable,
+    List<string> DiscoveredEventLabels);
 
 /// <summary>
 /// Exports DSSimpleAnimationComponentResource (preserving 0..N-1 index order), standalone SkeletonAnimationResource,
@@ -44,6 +45,7 @@ public static class AnimationExporter
         var coveredAnimIds = new HashSet<ObjectId>();
         var componentsOut = new List<Dictionary<string, object?>>();
         var allAnimsToDecode = new List<(string LabelPrefix, int? Index, AnimationInspector.AnimationInfo Info)>();
+        var discoveredLabels = new HashSet<string>(StringComparer.Ordinal);
 
         for (var ci = 0; ci < compNodes.Count; ci++)
         {
@@ -57,7 +59,7 @@ public static class AnimationExporter
             {
                 coveredAnimIds.Add(a.Id);
                 allAnimsToDecode.Add(($"comp{ci}_{a.Index:D3}", a.Index, a));
-                animEntries.Add(BuildAnimMapEntry(a));
+                animEntries.Add(BuildAnimMapEntry(game, a, discoveredLabels));
             }
 
             componentsOut.Add(new Dictionary<string, object?>
@@ -79,7 +81,7 @@ public static class AnimationExporter
             if (!coveredAnimIds.Add(aid)) continue;
             var info = AnimationInspector.InspectAnimation(game, aid);
             allAnimsToDecode.Add(("standalone", null, info));
-            standaloneOut.Add(BuildAnimMapEntry(info));
+            standaloneOut.Add(BuildAnimMapEntry(game, info, discoveredLabels));
         }
 
         // 3. Extract EdgeAnimSkeleton (.edgeskel) & Skeleton.Joints for each referenced skeleton
@@ -165,41 +167,75 @@ public static class AnimationExporter
             }
         }
 
+        var labelList = discoveredLabels.OrderBy(x => x, StringComparer.Ordinal).ToList();
         PackerJson.WriteFile(Path.Combine(animRoot, "animation_map.json"), new
         {
-            schema_version = 1,
+            schema_version = 2,
             edgeanim_toolchain_available = hasEdgeTools,
             smd_status = hasEdgeTools ? "exported" : "skipped_missing_edgeanim_toolchain",
+            discovered_event_labels = labelList,
             simple_animation_components = componentsOut,
             standalone_animations = standaloneOut
         });
 
-        log?.Invoke($"Animations exported: {allAnimsToDecode.Count} clips ({compNodes.Count} components), {smdCount} SMD converted, {rawSaved} raw EdgeAnim files saved");
-        return new AnimationExportResult(compNodes.Count, allAnimsToDecode.Count, smdCount, rawSaved, hasEdgeTools);
+        log?.Invoke($"Animations exported: {allAnimsToDecode.Count} clips ({compNodes.Count} components), {smdCount} SMD converted, {rawSaved} raw EdgeAnim files, {labelList.Count} distinct event labels");
+        return new AnimationExportResult(compNodes.Count, allAnimsToDecode.Count, smdCount, rawSaved, hasEdgeTools, labelList);
     }
 
-    private static Dictionary<string, object?> BuildAnimMapEntry(AnimationInspector.AnimationInfo a) => new()
+    private static Dictionary<string, object?> BuildAnimMapEntry(DecimaGame game, AnimationInspector.AnimationInfo a, HashSet<string> discoveredLabels)
     {
-        ["index"] = a.Index,
-        ["object_id"] = a.Id.ToString(),
-        ["skeleton_id"] = a.SkeletonId?.ToString(),
-        ["loop_mode"] = a.LoopMode,
-        ["duration_sec"] = a.ComputedDuration,
-        ["sample_rate"] = a.SampleRate,
-        ["approx_frames"] = a.ApproxFrames,
-        ["summary_label"] = a.SummaryLabel,
-        ["events_resource_id"] = a.EventsId?.ToString(),
-        ["events"] = a.Events.Select(e => new
+        var enrichedEvents = new List<Dictionary<string, object?>>();
+        foreach (var e in a.Events)
         {
-            start_time = e.StartTime,
-            duration = e.Duration,
-            payload_id = e.PayloadId.ToString(),
-            payload_type = e.PayloadType,
-            text = e.Text,
-            event_id = e.EventId,
-            sound_name = e.SoundName
-        }).ToList()
-    };
+            string? label = e.Text;
+            Dictionary<string, object?>? payloadFields = null;
+
+            if (e.PayloadType != "SkeletonAnimationEventSound")
+            {
+                try
+                {
+                    var pObj = game.ReadObject(e.PayloadId, readSubgroups: false);
+                    label ??= pObj.Get<string>("Label") ?? pObj.Get<string>("Text") ?? pObj.Get<string>("Tag") ?? pObj.Get<string>("Name");
+                    payloadFields = new Dictionary<string, object?>();
+                    foreach (var (k, v) in pObj.Fields)
+                    {
+                        if (v is string or bool or int or long or float or double or EnumValue or ObjectRef)
+                            payloadFields[k] = v is EnumValue ev ? ev.Name : (v is ObjectRef orf ? orf.ToString() : v);
+                    }
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrWhiteSpace(label))
+                discoveredLabels.Add(label);
+
+            enrichedEvents.Add(new Dictionary<string, object?>
+            {
+                ["start_time"] = e.StartTime,
+                ["duration"] = e.Duration,
+                ["payload_id"] = e.PayloadId.ToString(),
+                ["payload_type"] = e.PayloadType,
+                ["label"] = label,
+                ["event_id"] = e.EventId,
+                ["sound_name"] = e.SoundName,
+                ["payload_fields"] = payloadFields
+            });
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["index"] = a.Index,
+            ["object_id"] = a.Id.ToString(),
+            ["skeleton_id"] = a.SkeletonId?.ToString(),
+            ["loop_mode"] = a.LoopMode,
+            ["duration_sec"] = a.ComputedDuration,
+            ["sample_rate"] = a.SampleRate,
+            ["approx_frames"] = a.ApproxFrames,
+            ["summary_label"] = a.SummaryLabel,
+            ["events_resource_id"] = a.EventsId?.ToString(),
+            ["events"] = enrichedEvents
+        };
+    }
 
     private static Dictionary<ObjectId, TypedObject> BatchReadObjects(DecimaGame game, List<ObjectId> ids, CancellationToken ct)
     {

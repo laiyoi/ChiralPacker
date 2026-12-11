@@ -39,6 +39,7 @@ public static class ModelExporter
         string outputRoot,
         string bundleName,
         bool allLods = false,
+        IReadOnlyDictionary<ObjectId, string>? meshToPartName = null,
         Action<string>? log = null,
         CancellationToken ct = default)
     {
@@ -74,20 +75,30 @@ public static class ModelExporter
             if (!allLods && nonLod0Meshes.Contains(oid)) continue;
             if (!loaded.TryGetValue(oid, out var obj)) continue;
 
+            var partPrefix = meshToPartName is not null && meshToPartName.TryGetValue(oid, out var pn) && !string.IsNullOrWhiteSpace(pn)
+                ? $"{pn}_"
+                : "";
+            var renderTag = "";
+            if (obj["DrawFlags"] is TypedObject df && df["RenderType"] is not null)
+            {
+                var rt = StreamingPayloadResolver.EnumName(df["RenderType"]);
+                if (!string.IsNullOrEmpty(rt) && rt != "Default") renderTag = $"_{rt}";
+            }
+
             if (node.TypeName == "RegularSkinnedMeshResource")
             {
                 var skelId = obj["Skeleton"] is ObjectRef sr ? sr.Id : (ObjectId?)null;
                 var sgIds = ExtractRefList(obj["ShadingGroups"]);
                 var primIds = ExtractRefList(obj["Primitives"]);
                 var ds = obj["StreamingDataSource"] as TypedObject;
-                jobs.Add(new MeshJob(oid, $"{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}", skelId, sgIds, primIds, ds));
+                jobs.Add(new MeshJob(oid, $"{partPrefix}{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}{renderTag}", skelId, sgIds, primIds, ds));
             }
             else if (node.TypeName == "StaticMeshResource" && obj["MeshDescription"] is TypedObject desc)
             {
                 var sgIds = ExtractRefList(desc["ShadingGroups"]);
                 var primIds = ExtractRefList(desc["Primitives"]);
                 var ds = desc["StreamingDataSource"] as TypedObject;
-                jobs.Add(new MeshJob(oid, $"{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}", null, sgIds, primIds, ds));
+                jobs.Add(new MeshJob(oid, $"{partPrefix}{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}{renderTag}", null, sgIds, primIds, ds));
             }
         }
 
