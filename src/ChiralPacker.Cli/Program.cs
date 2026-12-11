@@ -1,6 +1,7 @@
 using ChiralPacker.Core.Config;
 using ChiralPacker.Core.Crawling;
 using ChiralPacker.Core.Exporters;
+using ChiralPacker.Core.Manifest;
 using OdradekSharp.Ds2;
 using OdradekSharp.Export;
 using OdradekSharp.Rtti;
@@ -239,10 +240,25 @@ internal static class Program
         string? outDir = null;
         string? profileArg = null;
         string? bundleName = null;
+        string? wwiserCache = null;
+        string? toolsDir = null;
+        string? vgmstreamOverride = null;
+        string? wwiserOverride = null;
+        string? edgeAnimDirOverride = null;
         var rootArgs = new List<string>();
         var allLods = false;
         var noPng = false;
-        byte normalBlue = 128;
+        var noAudio = false;
+        var noAnimations = false;
+        var noExeAnalysis = false;
+        var keepRawEdge = false;
+        var exportHaptics = false;
+        var exportAudioLayers = false;
+        var audioVariants = "default";
+        var randomSamples = 3;
+        string? sharedDir = null;
+        var excludeCommonPaint = false;
+        var flipNormalY = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -253,9 +269,24 @@ internal static class Program
                 case "--profile" when i + 1 < args.Length: profileArg = args[++i]; break;
                 case "--out" when i + 1 < args.Length: outDir = args[++i]; break;
                 case "--name" when i + 1 < args.Length: bundleName = args[++i]; break;
+                case "--tools-dir" when i + 1 < args.Length: toolsDir = args[++i]; break;
+                case "--wwiser-cache" when i + 1 < args.Length: wwiserCache = args[++i]; break;
+                case "--vgmstream" when i + 1 < args.Length: vgmstreamOverride = args[++i]; break;
+                case "--wwiser" when i + 1 < args.Length: wwiserOverride = args[++i]; break;
+                case "--edgeanim-dir" when i + 1 < args.Length: edgeAnimDirOverride = args[++i]; break;
+                case "--audio-variants" when i + 1 < args.Length: audioVariants = args[++i]; break;
+                case "--random-samples" when i + 1 < args.Length: randomSamples = int.Parse(args[++i]); break;
                 case "--all-lods": allLods = true; break;
                 case "--no-png": noPng = true; break;
-                case "--normal-blue" when i + 1 < args.Length: normalBlue = byte.Parse(args[++i]); break;
+                case "--no-audio": noAudio = true; break;
+                case "--no-animations": noAnimations = true; break;
+                case "--no-exe-analysis": noExeAnalysis = true; break;
+                case "--keep-raw-edge": keepRawEdge = true; break;
+                case "--export-haptics": exportHaptics = true; break;
+                case "--export-audio-layers": exportAudioLayers = true; break;
+                case "--shared-dir" when i + 1 < args.Length: sharedDir = args[++i]; break;
+                case "--exclude-common-paint": excludeCommonPaint = true; break;
+                case "--flip-normal-y": flipNormalY = true; break;
             }
         }
 
@@ -267,7 +298,12 @@ internal static class Program
         if (!string.IsNullOrWhiteSpace(profileArg))
             profile = EntityProfile.Load(profileArg);
 
-        var tools = ToolLocator.Resolve();
+        var tools = ToolLocator.Resolve(new ToolOverrides(
+            ToolsDir: toolsDir,
+            VgmstreamPath: vgmstreamOverride,
+            WwiserPyzPath: wwiserOverride,
+            EdgeAnimDir: edgeAnimDirOverride));
+
         Console.WriteLine($"Opening DS2 game: {gameDir}");
         using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
 
@@ -293,18 +329,76 @@ internal static class Program
             File.WriteAllText(file, JsonExporter.Export(obj), PackerJson.Utf8NoBom);
         }
 
-        Console.WriteLine($"=== Step 3: Exporting textures (DDS + PNG, normal B={normalBlue}) & materials.json ===");
-        var texMat = TextureMaterialExporter.Export(game, crawl, targetRoot, exportPng: !noPng, normalBlueValue: normalBlue, Console.WriteLine);
+        Console.WriteLine($"=== Step 3: Exporting packed DDS + PackingInfo-unpacked PNGs (normal Z=reconstruct{(flipNormalY ? ", flipY" : "")}{(excludeCommonPaint ? ", exclude-common-paint" : "")}{(sharedDir is not null ? $", shared={sharedDir}" : "")}) & materials.json ===");
+        var texMat = TextureMaterialExporter.Export(game, crawl, targetRoot, new TextureExportOptions
+        {
+            ExportPng = !noPng,
+            FlipNormalY = flipNormalY,
+            SharedDir = sharedDir,
+            ExcludeCommonPaint = excludeCommonPaint
+        }, Console.WriteLine);
 
         Console.WriteLine("=== Step 4: Exporting native .cast model & skeleton ===");
         var model = ModelExporter.Export(game, crawl, texMat, targetRoot, bundleName, allLods: allLods, Console.WriteLine);
 
+        Console.WriteLine("=== Step 4.5: Exporting VFX/Particle configs, RenderEffects & curves -> fx/ ===");
+        var fxRes = FxExporter.Export(game, crawl, texMat, targetRoot, Console.WriteLine);
+
+        AnimationExportResult? animRes = null;
+        if (!noAnimations)
+        {
+            Console.WriteLine("=== Step 5: Exporting animations, events & EdgeAnim clips ===");
+            animRes = AnimationExporter.Export(game, crawl, tools, targetRoot, keepRawEdge: keepRawEdge, Console.WriteLine);
+        }
+
+        AudioExportResult? audioRes = null;
+        if (!noAudio)
+        {
+            Console.WriteLine($"=== Step 6: Exporting audio closure (wwiser + bus haptic filter + vgmstream, random_samples={randomSamples}) ===");
+            audioRes = AudioExporter.Export(game, crawl, tools, targetRoot, new AudioExportOptions
+            {
+                WwiserCacheDir = wwiserCache,
+                VariantMode = audioVariants,
+                RandomSamples = randomSamples,
+                ExportHaptics = exportHaptics,
+                ExportAudioLayers = exportAudioLayers
+            }, Console.WriteLine);
+        }
+
+        StateMachineExportResult? stateRes = null;
+        if (!noExeAnalysis)
+        {
+            Console.WriteLine("=== Step 7: Analyzing native DS2.exe state machines (profile-driven) ===");
+            stateRes = StateMachineExporter.Export(gameDir, profile, targetRoot, Console.WriteLine);
+        }
+
+        Console.WriteLine("=== Step 8: Writing SHA-256 manifest.json ===");
+        var manifestCount = ManifestBuilder.WriteManifest(
+            targetRoot,
+            bundleName,
+            roots.Select(r => r.ToString()).ToList(),
+            tools,
+            new
+            {
+                model,
+                textures = new { texMat.DdsExported, texMat.PngExported, texMat.UnpackedChannelPngs, texMat.FailedTextures, materials = texMat.MaterialsByShadingGroupId.Count },
+                fx = fxRes,
+                animations = animRes,
+                audio = audioRes,
+                state_machine = stateRes
+            });
+
         Console.WriteLine();
-        Console.WriteLine($"Pack (Phase 2) complete -> {targetRoot}");
-        Console.WriteLine($"  Model    : {model.CastPath ?? "(none)"} ({model.MeshesExported} meshes, {model.BonesExported} bones, {model.MaterialsLinked} materials)");
-        Console.WriteLine($"  Textures : {texMat.DdsExported} DDS, {texMat.PngExported} PNG ({texMat.FailedTextures} failed/skipped)");
-        if (model.Warnings.Count > 0)
-            Console.WriteLine($"  Warnings : {model.Warnings.Count} (first: {model.Warnings[0]})");
+        Console.WriteLine($"Pack complete -> {targetRoot} ({manifestCount} files hashed in manifest.json)");
+        Console.WriteLine($"  Model      : {model.CastPath ?? "(none)"} ({model.MeshesExported} meshes, {model.BonesExported} bones, {model.MaterialsLinked} materials)");
+        Console.WriteLine($"  Textures   : {texMat.DdsExported} DDS, {texMat.PngExported} PNG ({texMat.FailedTextures} failed/skipped)");
+        Console.WriteLine($"  FX & Curves: {fxRes.ParticleAndLightConfigs} configs, {fxRes.RenderEffectsExported} RenderEffects, {fxRes.CurvesAndGradientsExported} curves, {fxRes.FxTexturesLinked} FX textures");
+        if (animRes is not null)
+            Console.WriteLine($"  Animations : {animRes.TotalAnimations} clips ({animRes.SmdConverted} SMD, {animRes.RawEdgeSaved} raw EdgeAnim)");
+        if (audioRes is not null)
+            Console.WriteLine($"  Audio      : {audioRes.EventsFound} events, {audioRes.UniqueWemsExported} WEMs, {audioRes.PortableTxtpsExported} TXTPs, {audioRes.EventWavsRendered} WAVs ({audioRes.HapticWemsDetected} haptic stripped)");
+        if (stateRes is not null)
+            Console.WriteLine($"  StateMach  : {stateRes.Status} ({stateRes.StatesExtracted} states)");
 
         return 0;
     }
@@ -361,7 +455,7 @@ Usage:
   chiralpacker setup-tools [--tools-dir <dir>] [--force]
   chiralpacker find <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
-  chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--all-lods] [--no-png] [--normal-blue 128]
+  chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir>] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]
 """);
     }
 }

@@ -200,23 +200,20 @@ public static class ModelExporter
             matNode.SetString("n", matRec.Name);
             matNode.SetString("t", "pbr");
 
-            // Attach primary albedo / normal texture file nodes if present
-            var albedo = matRec.TextureSlots.FirstOrDefault(s => !s.IsNormalMap && s.ColorSpace.Equals("sRGB", StringComparison.OrdinalIgnoreCase))
-                         ?? matRec.TextureSlots.FirstOrDefault(s => !s.IsNormalMap);
-            var normal = matRec.TextureSlots.FirstOrDefault(s => s.IsNormalMap);
+            // Attach unpacked semantic PBR texture file nodes directly
+            void AttachSlot(string castProp, string? relPath)
+            {
+                if (string.IsNullOrEmpty(relPath)) return;
+                var fileNode = matNode.AddChild(CastNode.IdFile);
+                fileNode.SetString("p", "../" + relPath);
+                matNode.SetUInt64(castProp, fileNode.Hash);
+            }
 
-            if (albedo is not null && (albedo.PngPath ?? albedo.DdsPath) is { } aPath)
-            {
-                var fileNode = matNode.AddChild(CastNode.IdFile);
-                fileNode.SetString("p", "../" + aPath);
-                matNode.SetUInt64("albedo", fileNode.Hash);
-            }
-            if (normal is not null && (normal.PngPath ?? normal.DdsPath) is { } nPath)
-            {
-                var fileNode = matNode.AddChild(CastNode.IdFile);
-                fileNode.SetString("p", "../" + nPath);
-                matNode.SetUInt64("normal", fileNode.Hash);
-            }
+            AttachSlot("albedo", matRec.PbrSlots.GetValueOrDefault("Color"));
+            AttachSlot("normal", matRec.PbrSlots.GetValueOrDefault("Normal"));
+            AttachSlot("roughness", matRec.PbrSlots.GetValueOrDefault("Roughness"));
+            AttachSlot("ao", matRec.PbrSlots.GetValueOrDefault("AO"));
+            AttachSlot("emissive", matRec.PbrSlots.GetValueOrDefault("Incandescence"));
         }
         else
         {

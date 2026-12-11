@@ -19,15 +19,29 @@ public sealed record ExportedTextureRecord(
     int NumMips,
     int StreamedMips,
     bool IsNormalMap,
-    byte? NormalBlueFill,
+    string? NormalZMode,
     string? DdsPath,
     string? PngPath,
     string Status,
     string? Error);
 
+public sealed record UnpackedChannelTexture(
+    string TextureSetId,
+    string SourceTextureId,
+    string SemanticType,
+    string ArtistPath,
+    string ColorSpace,
+    int Width,
+    int Height,
+    string PngPath,
+    string? PackedDdsPath,
+    Dictionary<string, string> ChannelPacking,
+    byte[]? ConstantRgba);
+
 public sealed record MaterialTextureSlot(
     string SlotName,
     string TextureObjectId,
+    string? SemanticType,
     string? DdsPath,
     string? PngPath,
     string PixelFormat,
@@ -40,19 +54,34 @@ public sealed record ExportedMaterialRecord(
     string Name,
     string? ShaderType,
     string? RawJsonPath,
+    Dictionary<string, string> PbrSlots,
+    Dictionary<string, byte[]> ConstantSlots,
     List<MaterialTextureSlot> TextureSlots,
     Dictionary<string, object?> Parameters);
+
+public sealed class TextureExportOptions
+{
+    public bool ExportPng { get; init; } = true;
+    public bool FlipNormalY { get; init; } = false;
+    public string? SharedDir { get; init; }
+    public bool ExcludeCommonPaint { get; init; } = false;
+}
 
 public sealed record TextureMaterialExportResult(
     Dictionary<string, ExportedTextureRecord> TexturesById,
     Dictionary<string, ExportedMaterialRecord> MaterialsByShadingGroupId,
     int DdsExported,
     int PngExported,
+    int UnpackedChannelPngs,
+    int SharedReusedCount,
+    int ExcludedCommonPaintCount,
     int FailedTextures);
 
 /// <summary>
-/// Exports deduplicated full-resolution DDS &amp; PNG textures (with B=128 normal map fill),
-/// raw material JSONs, and standardized materials.json.
+/// Exports lossless full-resolution packed DDS textures (textures/packed_dds/),
+/// unpacks TextureSet channels via PackingInfo into artist-named flat PNGs (textures/),
+/// reconstructs tangent-space Normal Z from XY, detects 1x1/4x4 constant maps,
+/// and writes standardized materials.json with direct `pbr_slots`.
 /// </summary>
 public static class TextureMaterialExporter
 {
@@ -60,16 +89,32 @@ public static class TextureMaterialExporter
         DecimaGame game,
         CrawlResult crawl,
         string outputRoot,
-        bool exportPng = true,
-        byte normalBlueValue = 128,
+        TextureExportOptions? options = null,
         Action<string>? log = null,
         CancellationToken ct = default)
     {
+        options ??= new TextureExportOptions();
+        var exportPng = options.ExportPng;
+        var flipNormalY = options.FlipNormalY;
+        var sharedRoot = !string.IsNullOrWhiteSpace(options.SharedDir) ? Path.GetFullPath(options.SharedDir) : null;
+        var sharedTexDir = sharedRoot is not null ? Path.Combine(sharedRoot, "textures") : null;
+        var sharedDdsDir = sharedTexDir is not null ? Path.Combine(sharedTexDir, "packed_dds") : null;
+        if (sharedTexDir is not null) Directory.CreateDirectory(sharedTexDir);
+        if (sharedDdsDir is not null) Directory.CreateDirectory(sharedDdsDir);
+
         var texturesDir = Path.Combine(outputRoot, "textures");
+        var packedDdsDir = Path.Combine(texturesDir, "packed_dds");
+        var shaderAuxDir = Path.Combine(texturesDir, "shader_aux");
+        var fxTexturesDir = Path.Combine(outputRoot, "fx", "textures");
+        var fxPackedDdsDir = Path.Combine(fxTexturesDir, "packed_dds");
         var materialsDir = Path.Combine(outputRoot, "materials");
         var rawMatJsonDir = Path.Combine(materialsDir, "raw_json");
         Directory.CreateDirectory(texturesDir);
+        Directory.CreateDirectory(packedDdsDir);
         Directory.CreateDirectory(rawMatJsonDir);
+
+        var texTypeNames = BuildEnumLookup(game, "ETextureSetType");
+        var texChannelNames = BuildEnumLookup(game, "ETextureSetChannel");
 
         // 1. Pre-load all relevant Material & Texture objects batched by GroupId
         var neededIds = crawl.Nodes
@@ -80,13 +125,43 @@ public static class TextureMaterialExporter
 
         var loaded = BatchReadObjects(game, neededIds, ct);
 
-        // Identify which Texture ObjectIds are used as Normal maps (from TextureSet descriptions / names / BC5 format)
-        var normalTextureIds = DetectNormalTextures(loaded);
+        // Classify TextureSets: owned textures, common-shared (cm_*), and common-paint (cm_paint_*)
+        var texturesOwnedBySet = new HashSet<ObjectId>();
+        var commonSharedSets = new HashSet<ObjectId>();
+        var commonPaintSets = new HashSet<ObjectId>();
+        var commonSharedTextures = new HashSet<ObjectId>();
+        var excludedPaintTextures = new HashSet<ObjectId>();
 
-        // 2. Export all deduplicated Texture objects
+        foreach (var (tsId, obj) in loaded.Where(kv => kv.Value.Type.Name == "TextureSet"))
+        {
+            var descs = obj.GetList("TextureDesc").OfType<TypedObject>().ToList();
+            var isPaint = IsCommonPaintTextureSet(descs);
+            var isCommon = isPaint || IsCommonSharedTextureSet(descs);
+            if (isPaint) commonPaintSets.Add(tsId);
+            if (isCommon) commonSharedSets.Add(tsId);
+
+            foreach (var entry in obj.GetList("Entries").OfType<TypedObject>())
+            {
+                if (entry["Texture"] is ObjectRef tr)
+                {
+                    texturesOwnedBySet.Add(tr.Id);
+                    if (isCommon) commonSharedTextures.Add(tr.Id);
+                    if (isPaint && options.ExcludeCommonPaint) excludedPaintTextures.Add(tr.Id);
+                }
+            }
+        }
+
+        // 2. Resolve & export all lossless packed DDS files (kept in textures/packed_dds/ or _shared/textures/packed_dds/)
+        var resolvedCache = new Dictionary<ObjectId, ResolvedTexture>();
+        var decodedRgbaCache = new Dictionary<ObjectId, (int Width, int Height, byte[] Rgba)>();
         var texturesById = new Dictionary<string, ExportedTextureRecord>();
+        var usedPngNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         var ddsCount = 0;
         var pngCount = 0;
+        var unpackedCount = 0;
+        var sharedReused = 0;
+        var excludedPaintCount = 0;
         var failCount = 0;
 
         foreach (var node in crawl.Nodes.Where(n => n.TypeName == "Texture"))
@@ -95,6 +170,16 @@ public static class TextureMaterialExporter
             var oid = new ObjectId(node.GroupId, node.ObjectIndex);
             var idStr = oid.ToString();
             if (texturesById.ContainsKey(idStr)) continue;
+
+            if (options.ExcludeCommonPaint &&
+                (excludedPaintTextures.Contains(oid) ||
+                 node.RefChain.Contains("DynamicMeshPaint", StringComparison.OrdinalIgnoreCase)))
+            {
+                excludedPaintCount++;
+                texturesById[idStr] = new ExportedTextureRecord(
+                    idStr, node.DisplayName ?? idStr, "", "", "", 0, 0, 0, 0, false, null, null, null, "excluded_common_paint", null);
+                continue;
+            }
 
             if (!loaded.TryGetValue(oid, out var texObj))
             {
@@ -106,6 +191,15 @@ public static class TextureMaterialExporter
 
             try
             {
+                var isStandalone = !texturesOwnedBySet.Contains(oid);
+                var isFxStandalone = isStandalone && FxExporter.IsFxRefChain(node.RefChain);
+                var useShared = sharedDdsDir is not null && !isFxStandalone && commonSharedTextures.Contains(oid);
+
+                var ddsBase = SanitizeName($"{(isFxStandalone ? "fx" : "tex")}_{oid.GroupId}_{oid.ObjectIndex}");
+                var targetDdsDir = useShared ? sharedDdsDir! : (isFxStandalone ? fxPackedDdsDir : packedDdsDir);
+                Directory.CreateDirectory(targetDdsDir);
+                var ddsAbs = Path.Combine(targetDdsDir, ddsBase + ".dds");
+
                 var resolved = StreamingPayloadResolver.ResolveTexture(game, oid, texObj, id =>
                     loaded.TryGetValue(id, out var cached) ? cached : game.ReadObject(id, readSubgroups: false));
 
@@ -117,26 +211,36 @@ public static class TextureMaterialExporter
                     continue;
                 }
 
-                var isNormal = normalTextureIds.Contains(oid) ||
-                               resolved.PixelFormat is "BC5U" or "BC5S" ||
+                resolvedCache[oid] = resolved;
+                var isNormal = resolved.PixelFormat is "BC5U" or "BC5S" ||
                                resolved.Name.Contains("normal", StringComparison.OrdinalIgnoreCase) ||
                                resolved.Name.Contains("_nrm", StringComparison.OrdinalIgnoreCase);
 
-                var safeBase = SanitizeName($"tex_{oid.GroupId}_{oid.ObjectIndex}_{resolved.Name}");
-                var ddsAbs = Path.Combine(texturesDir, safeBase + ".dds");
-                var ddsOk = DdsWriter.Write(resolved, ddsAbs);
-                string? ddsRel = null;
-                if (ddsOk)
+                bool ddsOk;
+                if (useShared && File.Exists(ddsAbs) && new FileInfo(ddsAbs).Length > 128)
                 {
-                    ddsCount++;
-                    ddsRel = Path.GetRelativePath(outputRoot, ddsAbs).Replace('\\', '/');
+                    ddsOk = true;
+                    sharedReused++;
                 }
-
-                string? pngRel = null;
-                if (exportPng && resolved.TextureType is "2D" or "_2D")
+                else
                 {
-                    var pngAbs = Path.Combine(texturesDir, safeBase + ".png");
-                    if (PngTextureWriter.WriteTopMipPng(resolved, pngAbs, isNormal, normalBlueValue))
+                    ddsOk = DdsWriter.Write(resolved, ddsAbs);
+                    if (ddsOk) ddsCount++;
+                }
+                string? ddsRel = ddsOk ? Path.GetRelativePath(outputRoot, ddsAbs).Replace('\\', '/') : null;
+
+                // Standalone textures are archived separately:
+                // - Particle/VFX textures -> fx/textures/fx_<g>_<i>.png
+                // - Mesh shader auxiliary textures -> textures/shader_aux/shader_<g>_<i>.png
+                string? pngRel = null;
+                if (exportPng && isStandalone && resolved.TextureType is "2D" or "_2D")
+                {
+                    var targetPngDir = isFxStandalone ? fxTexturesDir : shaderAuxDir;
+                    Directory.CreateDirectory(targetPngDir);
+                    var prefix = isFxStandalone ? "fx" : "shader";
+                    var pngName = MakeUniqueName(SanitizeName($"{prefix}_{oid.GroupId}_{oid.ObjectIndex}"), usedPngNames);
+                    var pngAbs = Path.Combine(targetPngDir, pngName + ".png");
+                    if (PngTextureWriter.WriteTopMipPng(resolved, pngAbs, isNormal, flipNormalY))
                     {
                         pngCount++;
                         pngRel = Path.GetRelativePath(outputRoot, pngAbs).Replace('\\', '/');
@@ -154,10 +258,10 @@ public static class TextureMaterialExporter
                     NumMips: resolved.NumMips,
                     StreamedMips: resolved.StreamedMips,
                     IsNormalMap: isNormal,
-                    NormalBlueFill: isNormal ? normalBlueValue : null,
+                    NormalZMode: isNormal ? (flipNormalY ? "reconstruct_flip_y" : "reconstruct") : null,
                     DdsPath: ddsRel,
                     PngPath: pngRel,
-                    Status: ddsOk ? "exported" : "failed",
+                    Status: useShared && ddsOk ? "shared_reused" : (ddsOk ? "exported" : "failed"),
                     Error: ddsOk ? null : "DDS write returned false");
             }
             catch (Exception ex)
@@ -168,7 +272,116 @@ public static class TextureMaterialExporter
             }
         }
 
-        // 3. Export raw JSONs for ShadingGroup / KJPRTMatResource / TextureSet and build materials.json
+        // 3. Unpack every TextureSet by PackingInfo into flat artist-named PNGs (with --shared-dir reuse & --exclude-common-paint)
+        var unpackedBySetId = new Dictionary<ObjectId, List<UnpackedChannelTexture>>();
+        var allUnpacked = new List<UnpackedChannelTexture>();
+
+        if (exportPng)
+        {
+            foreach (var tsNode in crawl.Nodes.Where(n => n.TypeName == "TextureSet"))
+            {
+                ct.ThrowIfCancellationRequested();
+                var tsId = new ObjectId(tsNode.GroupId, tsNode.ObjectIndex);
+                if (options.ExcludeCommonPaint && commonPaintSets.Contains(tsId))
+                {
+                    excludedPaintCount++;
+                    continue;
+                }
+                if (!loaded.TryGetValue(tsId, out var tsObj)) continue;
+
+                var descs = tsObj.GetList("TextureDesc").OfType<TypedObject>().ToList();
+                var entries = tsObj.GetList("Entries").OfType<TypedObject>().ToList();
+                var useShared = sharedTexDir is not null && commonSharedSets.Contains(tsId);
+                var targetPngDir = useShared ? sharedTexDir! : texturesDir;
+
+                var sharedPrefix = DeriveSharedPrefix(descs) ?? $"ts_{tsId.GroupId}_{tsId.ObjectIndex}";
+                var setList = new List<UnpackedChannelTexture>();
+
+                foreach (var desc in descs)
+                {
+                    var semType = StreamingPayloadResolver.EnumName(desc["TextureType"]);
+                    if (string.IsNullOrEmpty(semType) || semType == "Invalid") continue;
+
+                    var artistPath = desc.Get<string>("Path") ?? "";
+                    var gamma = desc["GammaSpace"] is bool gs && gs;
+                    var colorSpace = gamma ? "sRGB" : "Linear";
+
+                    TypedObject? matchEntry = null;
+                    PackingChannelSlot?[]? matchSlots = null;
+                    foreach (var entry in entries)
+                    {
+                        var packingInt = Convert.ToInt32(entry["PackingInfo"] ?? 0);
+                        var slots = DecodePackingInfo(packingInt, texTypeNames, texChannelNames);
+                        if (slots.Any(s => s is not null && s.TypeName.Equals(semType, StringComparison.Ordinal)))
+                        {
+                            matchEntry = entry;
+                            matchSlots = slots;
+                            break;
+                        }
+                    }
+
+                    if (matchEntry is null || matchSlots is null || matchEntry["Texture"] is not ObjectRef texRef)
+                        continue;
+                    if (!resolvedCache.TryGetValue(texRef.Id, out var resolved))
+                        continue;
+
+                    var rawName = ExtractArtistBaseName(artistPath) ?? $"{sharedPrefix}_{semType}";
+                    var cleanName = SanitizeName(rawName);
+                    var pngAbs = useShared
+                        ? Path.Combine(targetPngDir, cleanName + ".png")
+                        : Path.Combine(targetPngDir, MakeUniqueName(cleanName, usedPngNames) + ".png");
+
+                    byte[]? constRgba = null;
+                    Dictionary<string, string> packingDesc;
+
+                    if (useShared && File.Exists(pngAbs) && new FileInfo(pngAbs).Length > 64)
+                    {
+                        // 0ms cache hit in _shared! Skip BC7 decode & PNG write completely.
+                        sharedReused++;
+                        packingDesc = DescribePacking(matchSlots);
+                    }
+                    else
+                    {
+                        if (!decodedRgbaCache.TryGetValue(texRef.Id, out var decoded))
+                        {
+                            var d = PngTextureWriter.DecodeTopMipToRgba(resolved);
+                            if (d is null) continue;
+                            decoded = d.Value;
+                            decodedRgbaCache[texRef.Id] = decoded;
+                        }
+
+                        var unpackedRgba = UnpackSemanticChannels(decoded.Rgba, decoded.Width, decoded.Height, matchSlots, semType, flipNormalY, out packingDesc);
+                        constRgba = TryDetectConstantRgba(unpackedRgba);
+                        PngTextureWriter.WritePngRgba32(pngAbs, decoded.Width, decoded.Height, unpackedRgba);
+                        pngCount++;
+                        unpackedCount++;
+                    }
+
+                    var pngRel = Path.GetRelativePath(outputRoot, pngAbs).Replace('\\', '/');
+                    texturesById.TryGetValue(texRef.Id.ToString(), out var packedRec);
+
+                    var rec = new UnpackedChannelTexture(
+                        TextureSetId: tsId.ToString(),
+                        SourceTextureId: texRef.Id.ToString(),
+                        SemanticType: semType,
+                        ArtistPath: artistPath,
+                        ColorSpace: colorSpace,
+                        Width: resolved.Width,
+                        Height: resolved.Height,
+                        PngPath: pngRel,
+                        PackedDdsPath: packedRec?.DdsPath,
+                        ChannelPacking: packingDesc,
+                        ConstantRgba: constRgba);
+
+                    setList.Add(rec);
+                    allUnpacked.Add(rec);
+                }
+
+                unpackedBySetId[tsId] = setList;
+            }
+        }
+
+        // 4. Export raw JSONs for ShadingGroup / KJPRTMatResource / TextureSet and build materials.json
         var materialsBySg = new Dictionary<string, ExportedMaterialRecord>();
         foreach (var node in crawl.Nodes.Where(n => n.TypeName is "ShadingGroup" or "KJPRTMatResource" or "TextureSet"))
         {
@@ -186,6 +399,8 @@ public static class TextureMaterialExporter
 
             var sgIdStr = sgId.ToString();
             var slots = new List<MaterialTextureSlot>();
+            var pbrSlots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var constSlots = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             var parameters = new Dictionary<string, object?>();
             string? matResId = null;
             string? shaderType = null;
@@ -208,17 +423,14 @@ public static class TextureMaterialExporter
                     shaderType ??= tn;
                     ExtractScalarParams(targetObj, parameters);
 
-                    // Collect Texture & TextureSet refs inside the material resource
                     var innerRefs = new List<(string Path, ObjectId Target)>();
                     CollectRefs(targetObj, "", innerRefs);
                     foreach (var (ip, itid) in innerRefs)
-                    {
-                        AddTextureOrSetSlots(itid, ip, loaded, texturesById, slots, seenTexInMat);
-                    }
+                        AddTextureOrSetSlots(itid, ip, loaded, texturesById, unpackedBySetId, slots, pbrSlots, constSlots, seenTexInMat);
                 }
                 else
                 {
-                    AddTextureOrSetSlots(targetId, path, loaded, texturesById, slots, seenTexInMat);
+                    AddTextureOrSetSlots(targetId, path, loaded, texturesById, unpackedBySetId, slots, pbrSlots, constSlots, seenTexInMat);
                 }
             }
 
@@ -229,23 +441,146 @@ public static class TextureMaterialExporter
                 Name: matName,
                 ShaderType: shaderType,
                 RawJsonPath: rawJsonRel,
+                PbrSlots: pbrSlots,
+                ConstantSlots: constSlots,
                 TextureSlots: slots,
                 Parameters: parameters);
         }
 
         PackerJson.WriteFile(Path.Combine(materialsDir, "materials.json"), new
         {
-            schema_version = 1,
-            normal_blue_fill_policy = normalBlueValue,
-            texture_count = texturesById.Count,
+            schema_version = 2,
+            normal_z_mode = flipNormalY ? "reconstruct_flip_y" : "reconstruct",
+            shared_dir = sharedRoot is not null ? Path.GetRelativePath(outputRoot, sharedRoot).Replace('\\', '/') : null,
+            common_paint_excluded = options.ExcludeCommonPaint,
+            packed_dds_count = ddsCount,
+            unpacked_png_count = unpackedCount,
+            shared_reused_count = sharedReused,
+            excluded_common_paint_count = excludedPaintCount,
             material_count = materialsBySg.Count,
-            textures = texturesById.Values.OrderBy(t => t.ObjectId).ToList(),
+            unpacked_textures = allUnpacked,
+            packed_textures = texturesById.Values.OrderBy(t => t.ObjectId).ToList(),
             materials = materialsBySg.Values.OrderBy(m => m.ShadingGroupId).ToList()
         });
 
-        log?.Invoke($"Textures exported: {ddsCount} DDS, {pngCount} PNG ({failCount} failed/skipped); Materials: {materialsBySg.Count}");
+        log?.Invoke($"Textures exported: {ddsCount} packed DDS, {unpackedCount} unpacked PNGs (+{pngCount - unpackedCount} standalone), {sharedReused} shared-reused, {excludedPaintCount} common-paint excluded, {failCount} failed; Materials: {materialsBySg.Count}");
 
-        return new TextureMaterialExportResult(texturesById, materialsBySg, ddsCount, pngCount, failCount);
+        return new TextureMaterialExportResult(texturesById, materialsBySg, ddsCount, pngCount, unpackedCount, sharedReused, excludedPaintCount, failCount);
+    }
+
+    private static bool IsCommonPaintTextureSet(List<TypedObject> descs) =>
+        descs.Any(d =>
+        {
+            var p = d.Get<string>("Path") ?? "";
+            return p.Contains("cm_paint_", StringComparison.OrdinalIgnoreCase);
+        });
+
+    private static bool IsCommonSharedTextureSet(List<TypedObject> descs) =>
+        descs.Any(d =>
+        {
+            var p = d.Get<string>("Path") ?? "";
+            return p.Contains("/cm_", StringComparison.OrdinalIgnoreCase) ||
+                   p.Contains("\\cm_", StringComparison.OrdinalIgnoreCase) ||
+                   p.Contains("/common/", StringComparison.OrdinalIgnoreCase);
+        });
+
+    private static Dictionary<string, string> DescribePacking(PackingChannelSlot?[] slots)
+    {
+        var map = new Dictionary<string, string>();
+        var channelNames = new[] { "R", "G", "B", "A" };
+        for (var c = 0; c < 4; c++)
+            if (slots[c] is { } s)
+                map[channelNames[c]] = $"{s.TypeName}.{s.ChannelLabel}";
+        return map;
+    }
+
+    private sealed record PackingChannelSlot(string TypeName, int DstChannelIndex, string ChannelLabel);
+
+    private static PackingChannelSlot?[] DecodePackingInfo(int packingInfo, Dictionary<int, string> typeNames, Dictionary<int, string> channelNames)
+    {
+        var slots = new PackingChannelSlot?[4];
+        for (var c = 0; c < 4; c++)
+        {
+            var b = (packingInfo >> (c * 8)) & 0xFF;
+            var typeVal = b & 0x0F;
+            if (typeVal == 0) continue; // Invalid
+
+            var typeName = typeNames.GetValueOrDefault(typeVal, $"Type_{typeVal}");
+            int dstChan = 0;
+            string chanLabel = "R";
+            if ((b & 0x80) == 0)
+            {
+                dstChan = Math.Clamp((b >> 4) & 0x03, 0, 3);
+                chanLabel = channelNames.GetValueOrDefault(dstChan, dstChan.ToString());
+            }
+            slots[c] = new PackingChannelSlot(typeName, dstChan, chanLabel);
+        }
+        return slots;
+    }
+
+    private static byte[] UnpackSemanticChannels(
+        byte[] srcRgba,
+        int width,
+        int height,
+        PackingChannelSlot?[] slots,
+        string semanticType,
+        bool flipNormalY,
+        out Dictionary<string, string> packingDesc)
+    {
+        packingDesc = new Dictionary<string, string>();
+        var channelNames = new[] { "R", "G", "B", "A" };
+        var matches = new List<(int SrcChannel, int DstChannel)>();
+
+        for (var srcC = 0; srcC < 4; srcC++)
+        {
+            var s = slots[srcC];
+            if (s is null) continue;
+            packingDesc[channelNames[srcC]] = $"{s.TypeName}.{s.ChannelLabel}";
+            if (s.TypeName.Equals(semanticType, StringComparison.Ordinal))
+                matches.Add((srcC, s.DstChannelIndex));
+        }
+
+        var pixelCount = width * height;
+        var dst = new byte[pixelCount * 4];
+
+        if (matches.Count == 1 && !semanticType.Equals("Normal", StringComparison.Ordinal))
+        {
+            // Single-channel grayscale map (Roughness / AO / Reflectance / Alpha / Mask_Alpha / Height)
+            var srcC = matches[0].SrcChannel;
+            for (var p = 0; p < pixelCount; p++)
+            {
+                var v = srcRgba[p * 4 + srcC];
+                var o = p * 4;
+                dst[o] = v; dst[o + 1] = v; dst[o + 2] = v; dst[o + 3] = 255;
+            }
+            return dst;
+        }
+
+        // Multi-channel map (Color, Normal, Mask, Misc_01, Incandescence, etc.)
+        for (var p = 0; p < pixelCount; p++)
+        {
+            var o = p * 4;
+            dst[o + 3] = 255;
+            foreach (var (srcC, dstC) in matches)
+                dst[o + dstC] = srcRgba[o + srcC];
+        }
+
+        if (semanticType.Equals("Normal", StringComparison.Ordinal))
+            PngTextureWriter.ReconstructNormalZInPlace(dst, flipNormalY);
+
+        return dst;
+    }
+
+    private static byte[]? TryDetectConstantRgba(byte[] rgba)
+    {
+        if (rgba.Length < 4 || rgba.Length > 64 * 64 * 4) return null;
+        byte r0 = rgba[0], g0 = rgba[1], b0 = rgba[2], a0 = rgba[3];
+        for (var i = 4; i + 3 < rgba.Length; i += 4)
+        {
+            if (rgba[i] != r0 || rgba[i + 1] != g0 || rgba[i + 2] != b0 || rgba[i + 3] != a0)
+                return null;
+        }
+        return [r0, g0, b0, a0];
     }
 
     private static void AddTextureOrSetSlots(
@@ -253,58 +588,85 @@ public static class TextureMaterialExporter
         string slotPath,
         Dictionary<ObjectId, TypedObject> loaded,
         Dictionary<string, ExportedTextureRecord> texturesById,
+        Dictionary<ObjectId, List<UnpackedChannelTexture>> unpackedBySetId,
         List<MaterialTextureSlot> slots,
+        Dictionary<string, string> pbrSlots,
+        Dictionary<string, byte[]> constSlots,
         HashSet<string> seen)
     {
         if (!loaded.TryGetValue(id, out var obj)) return;
         if (obj.Type.Name == "Texture")
         {
             var idStr = id.ToString();
-            if (seen.Add(idStr) && texturesById.TryGetValue(idStr, out var rec))
+            if (seen.Add($"tex:{idStr}") && texturesById.TryGetValue(idStr, out var rec))
             {
-                slots.Add(new MaterialTextureSlot(slotPath, idStr, rec.DdsPath, rec.PngPath, rec.PixelFormat, rec.ColorSpace, rec.IsNormalMap));
+                slots.Add(new MaterialTextureSlot(slotPath, idStr, rec.IsNormalMap ? "Normal" : null, rec.DdsPath, rec.PngPath, rec.PixelFormat, rec.ColorSpace, rec.IsNormalMap));
             }
         }
-        else if (obj.Type.Name == "TextureSet")
+        else if (obj.Type.Name == "TextureSet" && unpackedBySetId.TryGetValue(id, out var unpackedList))
         {
-            var entries = obj.GetList("Entries");
-            for (var i = 0; i < entries.Count; i++)
+            foreach (var u in unpackedList)
             {
-                if (entries[i] is TypedObject entry && entry["Texture"] is ObjectRef tr)
-                {
-                    var idStr = tr.Id.ToString();
-                    if (seen.Add(idStr) && texturesById.TryGetValue(idStr, out var rec))
-                    {
-                        slots.Add(new MaterialTextureSlot($"{slotPath}.TextureSet[{i}]", idStr, rec.DdsPath, rec.PngPath, rec.PixelFormat, rec.ColorSpace, rec.IsNormalMap));
-                    }
-                }
+                var key = $"ts:{id}:{u.SemanticType}";
+                if (!seen.Add(key)) continue;
+
+                pbrSlots.TryAdd(u.SemanticType, u.PngPath);
+                if (u.ConstantRgba is not null)
+                    constSlots.TryAdd(u.SemanticType, u.ConstantRgba);
+
+                slots.Add(new MaterialTextureSlot(
+                    SlotName: $"{slotPath}.{u.SemanticType}",
+                    TextureObjectId: u.SourceTextureId,
+                    SemanticType: u.SemanticType,
+                    DdsPath: u.PackedDdsPath,
+                    PngPath: u.PngPath,
+                    PixelFormat: texturesById.TryGetValue(u.SourceTextureId, out var tr) ? tr.PixelFormat : "",
+                    ColorSpace: u.ColorSpace,
+                    IsNormalMap: u.SemanticType.Equals("Normal", StringComparison.Ordinal)));
             }
         }
     }
 
-    private static HashSet<ObjectId> DetectNormalTextures(Dictionary<ObjectId, TypedObject> loaded)
+    private static string? ExtractArtistBaseName(string artistPath)
     {
-        var normals = new HashSet<ObjectId>();
-        foreach (var obj in loaded.Values)
-        {
-            if (obj.Type.Name != "TextureSet") continue;
-            var descs = obj.GetList("TextureDesc");
-            var hasNormalDesc = descs.Any(d => d is TypedObject dt &&
-                (dt["TextureType"]?.ToString()?.Contains("Normal", StringComparison.OrdinalIgnoreCase) == true ||
-                 dt.Get<string>("Path")?.Contains("normal", StringComparison.OrdinalIgnoreCase) == true));
+        if (string.IsNullOrWhiteSpace(artistPath)) return null;
+        var clean = artistPath.StartsWith("work:", StringComparison.OrdinalIgnoreCase) ? artistPath[5..] : artistPath;
+        var name = Path.GetFileNameWithoutExtension(clean.Replace('\\', '/'));
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
 
-            foreach (var entry in obj.GetList("Entries"))
-            {
-                if (entry is not TypedObject et || et["Texture"] is not ObjectRef tr) continue;
-                if (loaded.TryGetValue(tr.Id, out var texObj) && texObj["Header"] is TypedObject h)
-                {
-                    var pf = StreamingPayloadResolver.EnumName(h["PixelFormat"]);
-                    if (pf is "BC5U" or "BC5S" || (hasNormalDesc && pf == "BC7" && (texObj.Get<string>("Name")?.Contains("nrm", StringComparison.OrdinalIgnoreCase) == true)))
-                        normals.Add(tr.Id);
-                }
-            }
+    private static string? DeriveSharedPrefix(List<TypedObject> descs)
+    {
+        foreach (var d in descs)
+        {
+            var name = ExtractArtistBaseName(d.Get<string>("Path") ?? "");
+            if (string.IsNullOrEmpty(name)) continue;
+            // Strip common suffix like _clr, _nmt, _alpha, _rgh, _occ, _rfl, _msk, _misc
+            var idx = name.LastIndexOf('_');
+            return idx > 3 ? name[..idx] : name;
         }
-        return normals;
+        return null;
+    }
+
+    private static string MakeUniqueName(string baseName, HashSet<string> used)
+    {
+        if (used.Add(baseName)) return baseName;
+        for (var i = 2; ; i++)
+        {
+            var candidate = $"{baseName}_{i}";
+            if (used.Add(candidate)) return candidate;
+        }
+    }
+
+    private static Dictionary<int, string> BuildEnumLookup(DecimaGame game, string enumName)
+    {
+        var map = new Dictionary<int, string>();
+        if (game.Types.Resolve(enumName) is EnumTypeInfo et)
+        {
+            foreach (var (name, val) in et.Values)
+                map[(int)val] = name;
+        }
+        return map;
     }
 
     private static void ExtractScalarParams(TypedObject obj, Dictionary<string, object?> output)
@@ -329,15 +691,10 @@ public static class TextureMaterialExporter
                 var objects = game.ReadGroupFiltered(grp.Key, wanted, readSubgroups: false, collectPayload: true);
                 var valid = game.ValidObjectCount(grp.Key);
                 foreach (var id in grp)
-                {
                     if (id.ObjectIndex < valid && id.ObjectIndex < objects.Count)
                         result[id] = objects[id.ObjectIndex];
-                }
             }
-            catch
-            {
-                // Skip unreadable groups cleanly.
-            }
+            catch { }
         }
         return result;
     }

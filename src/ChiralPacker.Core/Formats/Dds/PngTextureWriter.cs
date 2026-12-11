@@ -8,30 +8,52 @@ namespace ChiralPacker.Core.Formats.Dds;
 
 /// <summary>
 /// Decodes top-mip Decima textures (BC1-BC7 + uncompressed) into 32-bit RGBA PNGs using zero native dependencies.
-/// For 2-channel normal maps (BC5 or flagged normal slots), fills Blue channel with 128 as required by DS2 assets.
+/// For 2-channel tangent-space normal maps (BC5 / Normal slot), reconstructs the Z (Blue) component
+/// accurately from X and Y via nz = sqrt(max(0, 1 - nx^2 - ny^2)), mapping [0, 1] -> [128, 255].
 /// </summary>
 public static class PngTextureWriter
 {
-    public static bool WriteTopMipPng(ResolvedTexture tex, string outputPath, bool isNormalMap, byte normalBlueValue = 128)
+    public static (int Width, int Height, byte[] Rgba)? DecodeTopMipToRgba(ResolvedTexture tex)
     {
-        if (tex.Surfaces.Count == 0) return false;
+        if (tex.Surfaces.Count == 0) return null;
         var top = tex.Surfaces[0];
         var rgba = DecodeToRgba(top.Data, top.Width, top.Height, tex.PixelFormat);
-        if (rgba is null) return false;
+        return rgba is null ? null : (top.Width, top.Height, rgba);
+    }
 
-        // DS2 normal maps drop the blue channel (BC5 / RG). Fill Blue = 128 and Alpha = 255.
-        var applyNormalBlue = isNormalMap || tex.PixelFormat is "BC5U" or "BC5S";
-        if (applyNormalBlue)
-        {
-            for (var i = 0; i < rgba.Length; i += 4)
-            {
-                rgba[i + 2] = normalBlueValue;
-                rgba[i + 3] = 255;
-            }
-        }
+    public static bool WriteTopMipPng(ResolvedTexture tex, string outputPath, bool isNormalMap, bool flipNormalY = false)
+    {
+        var decoded = DecodeTopMipToRgba(tex);
+        if (decoded is null) return false;
 
-        WritePngRgba32(outputPath, top.Width, top.Height, rgba);
+        var (width, height, rgba) = decoded.Value;
+        var applyNormalZ = isNormalMap || tex.PixelFormat is "BC5U" or "BC5S";
+        if (applyNormalZ)
+            ReconstructNormalZInPlace(rgba, flipNormalY);
+
+        WritePngRgba32(outputPath, width, height, rgba);
         return true;
+    }
+
+    /// <summary>
+    /// Reconstructs unit tangent-space Z (Blue channel) from R (X) and G (Y) in place:
+    /// nx = R/255*2 - 1, ny = G/255*2 - 1, nz = sqrt(max(0, 1 - nx^2 - ny^2)), B = round((nz*0.5 + 0.5)*255).
+    /// </summary>
+    public static void ReconstructNormalZInPlace(byte[] rgba, bool flipY = false)
+    {
+        for (var i = 0; i + 3 < rgba.Length; i += 4)
+        {
+            var r = rgba[i];
+            var g = flipY ? (byte)(255 - rgba[i + 1]) : rgba[i + 1];
+            var nx = (r / 255f) * 2f - 1f;
+            var ny = (g / 255f) * 2f - 1f;
+            var nz = MathF.Sqrt(MathF.Max(0f, 1f - nx * nx - ny * ny));
+            var b = (byte)Math.Clamp((int)MathF.Round((nz * 0.5f + 0.5f) * 255f), 0, 255);
+
+            rgba[i + 1] = g;
+            rgba[i + 2] = b;
+            rgba[i + 3] = 255;
+        }
     }
 
     private static byte[]? DecodeToRgba(byte[] data, int width, int height, string pixelFormat)
@@ -69,7 +91,7 @@ public static class PngTextureWriter
             case "R_UNORM_16":
                 for (var p = 0; p < pixelCount && (p * 2 + 1) < data.Length; p++)
                 {
-                    var v = data[p * 2 + 1]; // high byte of LE uint16
+                    var v = data[p * 2 + 1];
                     rgba[p * 4] = v;
                     rgba[p * 4 + 1] = v;
                     rgba[p * 4 + 2] = v;
@@ -135,31 +157,27 @@ public static class PngTextureWriter
 
     private static byte FloatToByte(float f) => (byte)Math.Clamp((int)MathF.Round(f * 255f), 0, 255);
 
-    private static void WritePngRgba32(string path, int width, int height, byte[] rgba)
+    public static void WritePngRgba32(string path, int width, int height, byte[] rgba)
     {
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         using var fs = File.Create(path);
-        // PNG signature
         fs.Write([137, 80, 78, 71, 13, 10, 26, 10]);
 
-        // IHDR
         var ihdr = new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), width);
         BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4, 4), height);
-        ihdr[8] = 8; // bit depth
-        ihdr[9] = 6; // RGBA
-        ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+        ihdr[8] = 8;
+        ihdr[9] = 6;
         WriteChunk(fs, "IHDR"u8, ihdr);
 
-        // IDAT (zlib-compressed scanlines with filter byte 0)
         using var idatMs = new MemoryStream();
         using (var zlib = new ZLibStream(idatMs, CompressionLevel.Fastest, leaveOpen: true))
         {
             var stride = width * 4;
             var rowBuf = new byte[stride + 1];
-            rowBuf[0] = 0; // None filter
+            rowBuf[0] = 0;
             for (var y = 0; y < height; y++)
             {
                 Buffer.BlockCopy(rgba, y * stride, rowBuf, 1, stride);
@@ -167,8 +185,6 @@ public static class PngTextureWriter
             }
         }
         WriteChunk(fs, "IDAT"u8, idatMs.ToArray());
-
-        // IEND
         WriteChunk(fs, "IEND"u8, []);
     }
 
