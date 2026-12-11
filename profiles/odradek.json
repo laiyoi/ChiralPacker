@@ -1,9 +1,9 @@
 {
   "name": "odradek",
-  "description": "DS2 Player Odradek Arm + Body composite entity preset",
-  "roots": [
-    "31126:88",
-    "31126:46497"
+  "description": "DS2 Player Odradek Arm + Body composite entity preset (patch-resilient via seed_types)",
+  "seedTypes": [
+    "DSOdradekArmComponentResource",
+    "DSOdradekBodyComponentResource"
   ],
   "stateMachineProfiles": [
     {

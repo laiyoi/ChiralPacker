@@ -10,7 +10,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\OdradekSharp\OdradekSharp.csproj" />
+    <PackageReference Include="BCnEncoder.Net" Version="2.1.0" />
+    <ProjectReference Include="..\..\OdradekSharp\OdradekSharp.csproj" />
   </ItemGroup>
 
 </Project>

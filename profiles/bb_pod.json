@@ -1,9 +1,8 @@
 {
   "name": "bb_pod",
-  "description": "DS2 BB Pod entity + component preset",
-  "roots": [
-    "31126:23506",
-    "31126:32393"
+  "description": "DS2 BB Pod entity preset (patch-resilient via seed_types)",
+  "seedTypes": [
+    "DSBBPodComponentResource"
   ],
   "stateMachineProfiles": []
 }

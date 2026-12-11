@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace ChiralPacker.Core.Config;
 
@@ -13,7 +12,8 @@ public sealed record StateMachineProfile(
 public sealed record EntityProfile(
     string Name,
     string? Description,
-    List<string> Roots,
+    List<string>? Roots,
+    List<string>? SeedTypes,
     List<StateMachineProfile>? StateMachineProfiles)
 {
     private static readonly JsonSerializerOptions LoadOpts = new()
