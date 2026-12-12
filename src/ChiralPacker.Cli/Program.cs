@@ -29,6 +29,8 @@ internal static class Program
                 "setup-tools" => await RunSetupToolsAsync(rest),
                 "find" => RunFind(rest),
                 "find-audio" => RunFindAudio(rest),
+                "list-parts" => RunListParts(rest),
+                "find-part" => RunFindPart(rest),
                 "crawl" => RunCrawl(rest),
                 "dump" => RunDump(rest),
                 "pack" => RunPack(rest),
@@ -172,7 +174,7 @@ internal static class Program
     {
         if (args.Length == 0 || args[0].StartsWith('-'))
         {
-            Console.Error.WriteLine("Usage: chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--parents] [--no-owners] [--max-hops 5] [--limit 30]");
+            Console.Error.WriteLine("Usage: chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--no-parents] [--no-owners] [--max-hops 6] [--max-parent-groups 64] [--limit 30]");
             return 1;
         }
 
@@ -180,9 +182,10 @@ internal static class Program
         string? gameDir = null;
         string? soundMapArg = null;
         var exact = false;
-        var includeParents = false;
+        var includeParents = true;
         var resolveOwners = true;
-        var maxHops = 5;
+        var maxHops = 6;
+        var maxParentGroups = 64;
         var limit = 30;
 
         for (var i = 1; i < args.Length; i++)
@@ -193,8 +196,10 @@ internal static class Program
                 case "--sound-map" when i + 1 < args.Length: soundMapArg = args[++i]; break;
                 case "--exact": exact = true; break;
                 case "--parents": includeParents = true; break;
+                case "--no-parents" or "--same-group": includeParents = false; break;
                 case "--no-owners": resolveOwners = false; break;
                 case "--max-hops" when i + 1 < args.Length: maxHops = int.Parse(args[++i]); break;
+                case "--max-parent-groups" when i + 1 < args.Length: maxParentGroups = int.Parse(args[++i]); break;
                 case "--limit" when i + 1 < args.Length: limit = int.Parse(args[++i]); break;
             }
         }
@@ -231,7 +236,7 @@ internal static class Program
                 Console.WriteLine("(Note: --game-dir not provided; showing mapping coordinates only without EntityResource reverse-trace.)");
             }
 
-            var resolved = AudioNameFinder.ResolveWithOwners(game, rawHits, maxHops, includeParents, Console.WriteLine);
+            var resolved = AudioNameFinder.ResolveWithOwners(game, rawHits, maxHops, includeParents, maxParentGroups, Console.WriteLine);
             Console.WriteLine();
             foreach (var h in resolved)
             {
@@ -248,13 +253,119 @@ internal static class Program
                 }
                 else if (game is not null)
                 {
-                    Console.WriteLine("  [ENTITY] (no EntityResource found in same group; try --parents or higher --max-hops)");
+                    Console.WriteLine("  [ENTITY] (no EntityResource found within search bounds; try higher --max-hops or --max-parent-groups)");
                 }
             }
         }
         finally
         {
             game?.Dispose();
+        }
+
+        return 0;
+    }
+
+    private static int RunListParts(string[] args)
+    {
+        string? gameDir = null;
+        string? profileArg = null;
+        string? filterKw = null;
+        string? outFile = null;
+        var rootArgs = new List<string>();
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--game-dir" when i + 1 < args.Length: gameDir = args[++i]; break;
+                case "--root" when i + 1 < args.Length: rootArgs.Add(args[++i]); break;
+                case "--profile" when i + 1 < args.Length: profileArg = args[++i]; break;
+                case "--filter" when i + 1 < args.Length: filterKw = args[++i]; break;
+                case "--out" when i + 1 < args.Length: outFile = args[++i]; break;
+            }
+        }
+
+        gameDir ??= Environment.GetEnvironmentVariable("CHIRALPACKER_GAME_DIR");
+        if (string.IsNullOrWhiteSpace(gameDir))
+            throw new ArgumentException("Missing --game-dir (or CHIRALPACKER_GAME_DIR).");
+
+        EntityProfile? profile = null;
+        if (!string.IsNullOrWhiteSpace(profileArg))
+            profile = EntityProfile.Load(profileArg);
+
+        var tools = ToolLocator.Resolve();
+        using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
+        var roots = ResolveRoots(game, rootArgs, profile, Console.WriteLine);
+        if (roots.Count == 0)
+            throw new ArgumentException("Specify at least one --root <g:i> or --profile <name|path>.");
+
+        var parts = ModelPartFinder.ListParts(game, roots, filterKw, Console.WriteLine);
+        Console.WriteLine($"\nListed {parts.Count} ModelPartResource(s):");
+        foreach (var p in parts)
+        {
+            var label = p.PrimaryNames.Count > 0 ? string.Join(", ", p.PrimaryNames) : "(no TextureSet path)";
+            var hiddenTag = p.IsHideByDefault ? " [hidden-default]" : "";
+            Console.WriteLine($"  [PART] {p.PartId} ({label}){hiddenTag}");
+            foreach (var tp in p.TexturePaths.Take(3))
+                Console.WriteLine($"         tex: {tp}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(outFile))
+        {
+            PackerJson.WriteFile(outFile, parts);
+            Console.WriteLine($"\nSaved parts list JSON -> {Path.GetFullPath(outFile)}");
+        }
+
+        return 0;
+    }
+
+    private static int RunFindPart(string[] args)
+    {
+        if (args.Length == 0 || args[0].StartsWith('-'))
+        {
+            Console.Error.WriteLine("Usage: chiralpacker find-part <texture_keyword> --game-dir <dir> [--group <gid>] [--limit 50] [--no-parents] [--max-hops 5]");
+            return 1;
+        }
+
+        var keyword = args[0];
+        string? gameDir = null;
+        int? scopeGroup = null;
+        var limit = 50;
+        var includeParents = true;
+        var maxHops = 5;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--game-dir" when i + 1 < args.Length: gameDir = args[++i]; break;
+                case "--group" when i + 1 < args.Length: scopeGroup = int.Parse(args[++i]); break;
+                case "--limit" when i + 1 < args.Length: limit = int.Parse(args[++i]); break;
+                case "--no-parents" or "--same-group": includeParents = false; break;
+                case "--max-hops" when i + 1 < args.Length: maxHops = int.Parse(args[++i]); break;
+            }
+        }
+
+        gameDir ??= Environment.GetEnvironmentVariable("CHIRALPACKER_GAME_DIR");
+        if (string.IsNullOrWhiteSpace(gameDir))
+            throw new ArgumentException("Missing --game-dir (or CHIRALPACKER_GAME_DIR).");
+
+        var tools = ToolLocator.Resolve();
+        using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
+        var hits = ModelPartFinder.FindPartsByTexturePath(game, keyword, scopeGroup, includeParents, limit, maxHops, Console.WriteLine);
+        Console.WriteLine($"\nFound {hits.Count} TextureSet hit(s) matching '{keyword}':");
+        foreach (var h in hits)
+        {
+            var shortName = h.MatchedPaths.FirstOrDefault() ?? "";
+            var slash = shortName.LastIndexOfAny(['/', '\\']);
+            if (slash >= 0) shortName = shortName[(slash + 1)..];
+            Console.WriteLine($"[TEXSET] {h.TextureSetId}  ({shortName})");
+            foreach (var p in h.MatchedPaths.Take(3))
+                Console.WriteLine($"  path   : {p}");
+            foreach (var mp in h.ModelPartIds)
+                Console.WriteLine($"  [PART] {mp} ({shortName})");
+            foreach (var ent in h.OwnerEntityIds.Take(4))
+                Console.WriteLine($"  [ENTITY] {ent}");
         }
 
         return 0;
@@ -684,7 +795,9 @@ Usage:
   chiralpacker doctor [--game-dir <dir>] [--tools-dir <dir>] [--json]
   chiralpacker setup-tools [--tools-dir <dir>] [--force]
   chiralpacker find       <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
-  chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--parents] [--no-owners] [--max-hops 5] [--limit 30]
+  chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--no-parents] [--no-owners] [--max-hops 6] [--limit 30]
+  chiralpacker list-parts --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--filter <kw>] [--out <file.json>]
+  chiralpacker find-part  <texture_keyword> --game-dir <dir> [--group <gid>] [--limit 50] [--no-parents] [--max-hops 5]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
   chiralpacker dump  --game-dir <dir> --ids <g:i,...> [--resolve-uuids <uuid,...>] [--out <dir>]
   chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir> | --no-shared] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]

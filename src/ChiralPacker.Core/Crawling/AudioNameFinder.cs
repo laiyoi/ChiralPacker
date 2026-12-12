@@ -179,97 +179,189 @@ public static class AudioNameFinder
     public static List<AudioSearchHit> ResolveWithOwners(
         DecimaGame? game,
         List<(AudioMapEntry Entry, string Reason)> matches,
-        int maxHops = 5,
-        bool includeParentGroups = false,
+        int maxHops = 6,
+        bool includeParentGroups = true,
+        int maxParentGroupsPerHop = 64,
         Action<string>? log = null)
     {
         if (game is null || matches.Count == 0)
             return matches.Select(m => new AudioSearchHit(m.Entry, m.Reason, [])).ToList();
 
-        // Collect seed ObjectIds per match
-        var seedsPerMatch = new List<(AudioMapEntry Entry, string Reason, ObjectId? Seed)>();
+        // Collect seed ObjectIds per match (include GraphProgram, ExposedDataResource, WwiseIdCoord as fallback seeds)
+        var seedsPerMatch = new List<(AudioMapEntry Entry, string Reason, List<ObjectId> Seeds)>();
         foreach (var (entry, reason) in matches)
         {
-            ObjectId? seed = null;
-            if (TryParseId(entry.GraphProgram, out var gpId)) seed = gpId;
-            else if (TryParseId(entry.WwiseIdCoord, out var wId)) seed = wId;
-            seedsPerMatch.Add((entry, reason, seed));
+            var seeds = new List<ObjectId>();
+            if (TryParseId(entry.GraphProgram, out var gpId)) seeds.Add(gpId);
+            if (TryParseId(entry.WwiseIdCoord, out var wId) && !seeds.Contains(wId)) seeds.Add(wId);
+            seedsPerMatch.Add((entry, reason, seeds));
         }
 
-        // Batch upward reverse-reference BFS per group (reads each group cleanly)
-        var ownersBySeed = new Dictionary<ObjectId, List<AudioOwnerChain>>();
-        foreach (var grp in seedsPerMatch.Where(x => x.Seed.HasValue).GroupBy(x => x.Seed!.Value.GroupId))
+        var allUniqueSeeds = seedsPerMatch.SelectMany(x => x.Seeds).Distinct().ToList();
+        if (allUniqueSeeds.Count == 0)
+            return matches.Select(m => new AudioSearchHit(m.Entry, m.Reason, [])).ToList();
+
+        // Precompute group -> parent groups map from StreamingGraph metadata (instant, no disk reads)
+        var parentGroupsMap = new Dictionary<int, List<int>>();
+        var groupObjCount = new Dictionary<int, int>();
+        foreach (var g in game.Graph.Groups)
         {
-            var groupsToScan = new List<int> { grp.Key };
-            if (includeParentGroups)
-                groupsToScan.AddRange(ReferenceScanner.FindParentGroups(game.Graph, grp.Key));
-
-            // Track reverse paths from each seed
-            // frontier: currentTargetId -> list of (seedId, pathString)
-            var frontier = new Dictionary<ObjectId, List<(ObjectId Seed, string Chain)>>();
-            var visitedPerSeed = new Dictionary<ObjectId, HashSet<ObjectId>>();
-
-            foreach (var item in grp)
+            groupObjCount[g.Id] = game.ValidObjectCount(g.Id);
+            foreach (var sg in g.SubGroups)
             {
-                var sid = item.Seed!.Value;
-                if (!visitedPerSeed.ContainsKey(sid))
-                    visitedPerSeed[sid] = [sid];
-                if (!frontier.TryGetValue(sid, out var list))
+                if (!parentGroupsMap.TryGetValue(sg.Id, out var plist))
                 {
-                    list = [];
-                    frontier[sid] = list;
+                    plist = [];
+                    parentGroupsMap[sg.Id] = plist;
                 }
-                if (!list.Any(x => x.Seed == sid))
-                    list.Add((sid, $"{sid}"));
+                plist.Add(g.Id);
+            }
+        }
+
+        // Cache indexed groups so each group is ReadGroup()'d at most once across all hops!
+        // reverseEdges[targetId] -> list of (sourceId, sourceType)
+        var indexedGroups = new HashSet<int>();
+        var reverseEdges = new Dictionary<ObjectId, List<(ObjectId SourceId, string SourceType)>>();
+
+        void EnsureGroupIndexed(int gid)
+        {
+            if (!indexedGroups.Add(gid)) return;
+            if (!game.Graph.TryGroup(gid, out _)) return;
+            var objects = game.ReadGroup(gid, readSubgroups: false);
+            var valid = game.ValidObjectCount(gid);
+            var count = Math.Min(valid, objects.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var obj = objects[i];
+                var sourceId = new ObjectId(gid, i);
+                var sourceType = obj.Type.Name;
+                var targets = new HashSet<ObjectId>();
+                CollectObjectRefs(obj, targets);
+                foreach (var tid in targets)
+                {
+                    if (!reverseEdges.TryGetValue(tid, out var list))
+                    {
+                        list = [];
+                        reverseEdges[tid] = list;
+                    }
+                    list.Add((sourceId, sourceType));
+                }
+            }
+        }
+
+        var ownersBySeed = new Dictionary<ObjectId, List<AudioOwnerChain>>();
+        var frontier = new Dictionary<ObjectId, List<(ObjectId Seed, string Chain)>>();
+        var visitedPerSeed = new Dictionary<ObjectId, HashSet<ObjectId>>();
+
+        foreach (var sid in allUniqueSeeds)
+        {
+            visitedPerSeed[sid] = [sid];
+            frontier[sid] = [(sid, $"{sid}")];
+        }
+
+        for (var hop = 1; hop <= maxHops && frontier.Count > 0; hop++)
+        {
+            // Determine all groups that could hold incoming references to current frontier objects:
+            // each target's own group + (if enabled) its parent groups in StreamingGraph.
+            var groupsNeeded = new HashSet<int>();
+            foreach (var tid in frontier.Keys)
+            {
+                groupsNeeded.Add(tid.GroupId);
+                if (includeParentGroups && parentGroupsMap.TryGetValue(tid.GroupId, out var parents))
+                {
+                    // Sort smaller/focused asset groups before huge world-sector groups
+                    var orderedParents = parents
+                        .OrderBy(pid => groupObjCount.GetValueOrDefault(pid, int.MaxValue))
+                        .ToList();
+                    if (orderedParents.Count > maxParentGroupsPerHop)
+                    {
+                        log?.Invoke($"  [note] Group {tid.GroupId} has {orderedParents.Count} parent groups; scanning {maxParentGroupsPerHop} smallest groups (pass --max-parent-groups to raise).");
+                    }
+                    foreach (var pid in orderedParents.Take(maxParentGroupsPerHop))
+                        groupsNeeded.Add(pid);
+                }
             }
 
-            for (var hop = 1; hop <= maxHops && frontier.Count > 0; hop++)
-            {
-                var targetSet = frontier.Keys.ToHashSet();
-                log?.Invoke($"  Reverse-tracing group {grp.Key} hop {hop}/{maxHops} ({targetSet.Count} target(s))...");
-                var refHits = ReferenceScanner.FindReferences(game, targetSet, groupsToScan);
-                var nextFrontier = new Dictionary<ObjectId, List<(ObjectId Seed, string Chain)>>();
+            var unindexed = groupsNeeded.Where(g => !indexedGroups.Contains(g)).OrderBy(g => groupObjCount.GetValueOrDefault(g, 0)).ToList();
+            log?.Invoke($"  Reverse-tracing hop {hop}/{maxHops}: {frontier.Count} target(s), indexing {unindexed.Count} new group(s) ({groupsNeeded.Count} total)...");
+            foreach (var gid in unindexed)
+                EnsureGroupIndexed(gid);
 
-                foreach (var r in refHits)
+            var nextFrontier = new Dictionary<ObjectId, List<(ObjectId Seed, string Chain)>>();
+            foreach (var (targetId, origins) in frontier)
+            {
+                if (!reverseEdges.TryGetValue(targetId, out var incoming)) continue;
+                foreach (var (sourceId, sourceType) in incoming)
                 {
-                    if (!frontier.TryGetValue(r.TargetId, out var origins)) continue;
+                    if (!groupsNeeded.Contains(sourceId.GroupId)) continue;
                     foreach (var (seed, chain) in origins)
                     {
                         var vis = visitedPerSeed[seed];
-                        if (!vis.Add(r.SourceId)) continue;
+                        if (!vis.Add(sourceId)) continue;
 
-                        var newChain = $"{chain} <- {r.SourceType}({r.SourceId})";
-                        if (r.SourceType.EndsWith("EntityResource", StringComparison.Ordinal))
+                        var newChain = $"{chain} <- {sourceType}({sourceId})";
+                        if (sourceType.EndsWith("EntityResource", StringComparison.Ordinal))
                         {
                             if (!ownersBySeed.TryGetValue(seed, out var olist))
                             {
                                 olist = [];
                                 ownersBySeed[seed] = olist;
                             }
-                            if (!olist.Any(o => o.EntityId == r.SourceId.ToString()))
-                                olist.Add(new AudioOwnerChain(r.SourceId.ToString(), r.SourceType, hop, newChain));
+                            if (!olist.Any(o => o.EntityId == sourceId.ToString()))
+                                olist.Add(new AudioOwnerChain(sourceId.ToString(), sourceType, hop, newChain));
                         }
                         else if (hop < maxHops)
                         {
-                            if (!nextFrontier.TryGetValue(r.SourceId, out var nlist))
+                            if (!nextFrontier.TryGetValue(sourceId, out var nlist))
                             {
                                 nlist = [];
-                                nextFrontier[r.SourceId] = nlist;
+                                nextFrontier[sourceId] = nlist;
                             }
-                            if (nlist.Count < 8) // cap fanout per node
+                            if (nlist.Count < 12)
                                 nlist.Add((seed, newChain));
                         }
                     }
                 }
-
-                frontier = nextFrontier;
             }
+
+            frontier = nextFrontier;
         }
 
-        return seedsPerMatch.Select(x => new AudioSearchHit(
-            x.Entry,
-            x.Reason,
-            x.Seed.HasValue ? ownersBySeed.GetValueOrDefault(x.Seed.Value) ?? [] : [])).ToList();
+        return seedsPerMatch.Select(x =>
+        {
+            var merged = new List<AudioOwnerChain>();
+            foreach (var sid in x.Seeds)
+            {
+                if (!ownersBySeed.TryGetValue(sid, out var list)) continue;
+                foreach (var o in list)
+                {
+                    if (!merged.Any(m => m.EntityId == o.EntityId))
+                        merged.Add(o);
+                }
+            }
+            return new AudioSearchHit(x.Entry, x.Reason, merged.OrderBy(o => o.Hops).ToList());
+        }).ToList();
+    }
+
+    private static void CollectObjectRefs(object? value, HashSet<ObjectId> targets)
+    {
+        if (value is null) return;
+        if (value is ObjectRef r)
+        {
+            targets.Add(r.Id);
+            return;
+        }
+        if (value is TypedObject to)
+        {
+            foreach (var kv in to.Fields)
+                CollectObjectRefs(kv.Value, targets);
+            return;
+        }
+        if (value is IReadOnlyList<object?> list)
+        {
+            for (var i = 0; i < list.Count; i++)
+                CollectObjectRefs(list[i], targets);
+        }
     }
 
     private static List<AudioSourceEntry> ParseSources(JsonElement el)

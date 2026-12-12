@@ -202,6 +202,7 @@
     <button class="tab active" data-tab="pack">Pack 打包实体</button>
     <button class="tab" data-tab="find">Find 搜索实体</button>
     <button class="tab" data-tab="find-audio">Find Audio 音频反查</button>
+    <button class="tab" data-tab="parts">Parts 部件速查</button>
     <button class="tab" data-tab="crawl">Crawl 依赖预览</button>
     <button class="tab" data-tab="dump">Dump 原始对象</button>
     <button class="tab" data-tab="doctor">Doctor / Setup</button>
@@ -315,7 +316,7 @@
       </label>
       <label class="field">
         <span class="lbl">最大向上追溯跳数 <code>--max-hops</code></span>
-        <input id="fa_maxHops" type="number" min="1" max="10" value="5" />
+        <input id="fa_maxHops" type="number" min="1" max="15" value="6" />
       </label>
       <label class="field">
         <span class="lbl">最大结果数 <code>--limit</code></span>
@@ -324,7 +325,7 @@
     </div>
     <div class="checks">
       <label class="chk"><input type="checkbox" id="fa_exact" /> 精确匹配 <small>--exact</small></label>
-      <label class="chk"><input type="checkbox" id="fa_parents" /> 跨父组反查 <small>--parents</small></label>
+      <label class="chk"><input type="checkbox" id="fa_noParents" /> 仅限同组反查（关闭跨父组） <small>--no-parents</small></label>
       <label class="chk"><input type="checkbox" id="fa_noOwners" /> 仅查映射表（不打开游戏包反查实体） <small>--no-owners</small></label>
     </div>
     <div id="audioEntityHitsWrap" style="display:none;">
@@ -334,6 +335,40 @@
     <div id="audioGraphHitsWrap" style="display:none;">
       <div class="section-title">对应的 GraphProgram 坐标（点击填入 Dump --ids）</div>
       <div class="hits" id="audioGraphHits"></div>
+    </div>
+  </div>
+
+  <!-- PARTS (list-parts / find-part) -->
+  <div class="card pane" id="pane-parts">
+    <h2>Parts — 免解包查看实体全部部件 / 按美术贴图路径反查部件</h2>
+    <div class="grid-3">
+      <label class="field">
+        <span class="lbl">查询模式</span>
+        <select id="pt_mode">
+          <option value="list-parts">list-parts — 列出指定实体的全部 ModelPart 及美术名</option>
+          <option value="find-part">find-part — 按 TextureSet 美术路径关键词反查 ModelPart</option>
+        </select>
+      </label>
+      <label class="field" id="pt_rootWrap">
+        <span class="lbl">目标实体/模型 Root <code>--root</code></span>
+        <input id="pt_root" type="text" placeholder="例如 Sam 主实体 31126:64" />
+      </label>
+      <label class="field" id="pt_kwWrap">
+        <span class="lbl">关键词（过滤或搜索） <code>&lt;keyword&gt; / --filter</code></span>
+        <input id="pt_keyword" type="text" placeholder="例如 grss / hood / boot / cap / glass" />
+      </label>
+      <label class="field" id="pt_groupWrap" style="display:none;">
+        <span class="lbl">限定组 ID（可选，极速） <code>--group</code></span>
+        <input id="pt_group" type="text" placeholder="例如 31126（留空扫全游戏）" />
+      </label>
+      <label class="field" id="pt_outWrap">
+        <span class="lbl">导出 JSON（可选） <code>--out</code></span>
+        <input id="pt_out" type="text" placeholder="例如 out/sam_parts.json" />
+      </label>
+    </div>
+    <div id="partHitsWrap" style="display:none;">
+      <div class="section-title">识别到的 ModelPartResource（点击直接填入 Pack --root 单独打包该部件）</div>
+      <div class="hits" id="partHits"></div>
     </div>
   </div>
 
@@ -433,6 +468,7 @@ let abortCtrl = null;
 let foundIds = new Set();
 let audioEntityIds = new Set();
 let audioGraphIds = new Set();
+let partHitMap = new Map();
 
 const $ = id => document.getElementById(id);
 
@@ -500,12 +536,34 @@ function buildArgs() {
     const sm = $('g_soundMap').value.trim();
     if (sm) args.push('--sound-map', sm);
     if ($('fa_exact').checked) args.push('--exact');
-    if ($('fa_parents').checked) args.push('--parents');
+    if ($('fa_noParents').checked) args.push('--no-parents');
     if ($('fa_noOwners').checked) args.push('--no-owners');
     const mh = $('fa_maxHops').value.trim();
-    if (mh && mh !== '5') args.push('--max-hops', mh);
+    if (mh && mh !== '6') args.push('--max-hops', mh);
     const lim = $('fa_limit').value.trim();
     if (lim && lim !== '30') args.push('--limit', lim);
+  } else if (currentTab === 'parts') {
+    const mode = $('pt_mode').value;
+    $('pt_rootWrap').style.display = mode === 'list-parts' ? '' : 'none';
+    $('pt_outWrap').style.display = mode === 'list-parts' ? '' : 'none';
+    $('pt_groupWrap').style.display = mode === 'find-part' ? '' : 'none';
+    if (mode === 'list-parts') {
+      args.push('list-parts');
+      if (gameDir) args.push('--game-dir', gameDir);
+      const roots = $('pt_root').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+      for (const r of roots) args.push('--root', r);
+      const kw = $('pt_keyword').value.trim();
+      if (kw) args.push('--filter', kw);
+      const out = $('pt_out').value.trim();
+      if (out) args.push('--out', out);
+    } else {
+      args.push('find-part');
+      const kw = $('pt_keyword').value.trim();
+      if (kw) args.push(kw);
+      if (gameDir) args.push('--game-dir', gameDir);
+      const grp = $('pt_group').value.trim();
+      if (grp) args.push('--group', grp);
+    }
   } else if (currentTab === 'crawl') {
     args.push('crawl');
     if (gameDir) args.push('--game-dir', gameDir);
@@ -590,6 +648,36 @@ function appendLog(line, cls = '') {
       audioGraphIds.add(gm[1]);
       renderAudioHits();
     }
+  } else if (currentTab === 'parts') {
+    const pm = line.match(/\[PART\]\s+(\d+:\d+)\s+\(([^)]*)\)/);
+    if (pm && !partHitMap.has(pm[1])) {
+      partHitMap.set(pm[1], pm[2]);
+      renderPartHits();
+    }
+  }
+}
+
+function renderPartHits() {
+  const pw = $('partHitsWrap'), pb = $('partHits');
+  pw.style.display = partHitMap.size ? 'block' : 'none';
+  pb.innerHTML = '';
+  let count = 0;
+  for (const [id, label] of partHitMap.entries()) {
+    if (++count > 80) break;
+    const b = document.createElement('button');
+    b.className = 'hit-chip';
+    b.style.borderColor = '#38bdf8';
+    b.textContent = label ? `${id} · ${label}` : id;
+    b.title = '点击填入 Pack --root';
+    b.onclick = () => {
+      const cur = $('p_roots').value.split(/[,\s]+/).filter(Boolean);
+      if (!cur.includes(id)) cur.push(id);
+      $('p_roots').value = cur.join(',');
+      $('p_profileSelect').value = '';
+      switchTab('pack');
+      updatePreview();
+    };
+    pb.appendChild(b);
   }
 }
 
@@ -662,8 +750,10 @@ function clearConsole() {
   foundIds.clear();
   audioEntityIds.clear();
   audioGraphIds.clear();
+  partHitMap.clear();
   renderFindHits();
   renderAudioHits();
+  renderPartHits();
 }
 
 async function runArgs(args) {

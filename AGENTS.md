@@ -68,8 +68,8 @@ chiralpacker setup-tools [--tools-dir <dir>] [--force]
 # 2. 按 RTTI 类型关键词搜索并自动反查所属 EntityResource
 chiralpacker find <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
 
-# 3. 按音频文件名 / WEM ID / TXTP 名查 sound_wem_mapping*.json 并最多 N 跳向上反查所属 EntityResource
-chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--parents] [--no-owners] [--max-hops 5]
+# 3. 按音频文件名 / WEM ID / TXTP 名查 sound_wem_mapping*.json 并默认动态跨多层父组向上反查所属 EntityResource
+chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--no-parents] [--no-owners] [--max-hops 6]
 
 # 4. 仅预览资产依赖闭包（不解包大文件）
 chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--edges]
