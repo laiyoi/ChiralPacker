@@ -385,6 +385,7 @@ internal static class Program
         var audioVariants = "default";
         var randomSamples = 3;
         string? sharedDir = null;
+        var noShared = false;
         var excludeCommonPaint = false;
         var flipNormalY = false;
 
@@ -413,6 +414,7 @@ internal static class Program
                 case "--export-haptics": exportHaptics = true; break;
                 case "--export-audio-layers": exportAudioLayers = true; break;
                 case "--shared-dir" when i + 1 < args.Length: sharedDir = args[++i]; break;
+                case "--no-shared": noShared = true; break;
                 case "--exclude-common-paint": excludeCommonPaint = true; break;
                 case "--flip-normal-y": flipNormalY = true; break;
             }
@@ -440,7 +442,12 @@ internal static class Program
             throw new ArgumentException("Specify at least one --root <g:i> or --profile <name|path>.");
 
         bundleName ??= profile?.Name ?? $"entity_{roots[0].GroupId}_{roots[0].ObjectIndex}";
-        var targetRoot = Path.GetFullPath(Path.Combine(outDir ?? "out", bundleName));
+        var outRoot = Path.GetFullPath(outDir ?? "out");
+        var targetRoot = Path.Combine(outRoot, bundleName);
+        if (!noShared && string.IsNullOrWhiteSpace(sharedDir))
+            sharedDir = Path.Combine(outRoot, "_shared");
+        else if (noShared)
+            sharedDir = null;
         Directory.CreateDirectory(targetRoot);
 
         Console.WriteLine($"=== Step 1: Crawling {roots.Count} root(s) -> {targetRoot} ===");
@@ -586,7 +593,7 @@ Usage:
   chiralpacker find <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
   chiralpacker dump  --game-dir <dir> --ids <g:i,...> [--resolve-uuids <uuid,...>] [--out <dir>]
-  chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir>] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]
+  chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir> | --no-shared] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]
   chiralpacker ui    [--port 5290] [--game-dir <dir>] [--no-open]
 """);
     }

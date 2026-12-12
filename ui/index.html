@@ -225,8 +225,8 @@
         <input id="p_out" type="text" value="out" />
       </label>
       <label class="field">
-        <span class="lbl">公共贴图共享目录（可选） <code>--shared-dir</code></span>
-        <input id="p_sharedDir" type="text" placeholder="例如 out/_shared" />
+        <span class="lbl">公共贴图共享目录（默认 &lt;out&gt;/_shared） <code>--shared-dir</code></span>
+        <input id="p_sharedDir" type="text" placeholder="留空自动启用 <out>/_shared" />
       </label>
       <label class="field">
         <span class="lbl">Wwise 缓存目录（可选） <code>--wwiser-cache</code></span>
@@ -238,6 +238,7 @@
     <div class="checks">
       <label class="chk"><input type="checkbox" id="p_allLods" /> 导出全部 LOD <small>--all-lods</small></label>
       <label class="chk"><input type="checkbox" id="p_noPng" /> 跳过 PNG 解码（仅 DDS） <small>--no-png</small></label>
+      <label class="chk"><input type="checkbox" id="p_noShared" /> 禁用共享公共目录 <small>--no-shared</small></label>
       <label class="chk"><input type="checkbox" id="p_excludePaint" /> 排除通用血迹/锈迹 <small>--exclude-common-paint</small></label>
       <label class="chk"><input type="checkbox" id="p_flipNormalY" /> 法线翻转 Y（OpenGL） <small>--flip-normal-y</small></label>
     </div>
@@ -418,8 +419,11 @@ function buildArgs() {
     if (out) args.push('--out', out);
     const name = $('p_name').value.trim();
     if (name) args.push('--name', name);
+    const noShared = $('p_noShared').checked;
+    $('p_sharedDir').disabled = noShared;
     const shared = $('p_sharedDir').value.trim();
-    if (shared) args.push('--shared-dir', shared);
+    if (noShared) args.push('--no-shared');
+    else if (shared) args.push('--shared-dir', shared);
     const wcache = $('p_wwiserCache').value.trim();
     if (wcache) args.push('--wwiser-cache', wcache);
 
