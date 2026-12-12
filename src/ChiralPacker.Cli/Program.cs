@@ -29,6 +29,7 @@ internal static class Program
                 "setup-tools" => await RunSetupToolsAsync(rest),
                 "find" => RunFind(rest),
                 "crawl" => RunCrawl(rest),
+                "dump" => RunDump(rest),
                 "pack" => RunPack(rest),
                 _ => UnknownCommand(cmd)
             };
@@ -163,6 +164,132 @@ internal static class Program
         }
 
         return 0;
+    }
+
+    private static int RunDump(string[] args)
+    {
+        string? gameDir = null;
+        string? outDir = null;
+        var idArgs = new List<string>();
+        var uuidArgs = new List<string>();
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--game-dir" when i + 1 < args.Length: gameDir = args[++i]; break;
+                case "--out" when i + 1 < args.Length: outDir = args[++i]; break;
+                case "--id" when i + 1 < args.Length: idArgs.Add(args[++i]); break;
+                case "--ids" when i + 1 < args.Length: idArgs.AddRange(args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
+                case "--resolve-uuids" when i + 1 < args.Length: uuidArgs.AddRange(args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
+            }
+        }
+
+        gameDir ??= Environment.GetEnvironmentVariable("CHIRALPACKER_GAME_DIR");
+        if (string.IsNullOrWhiteSpace(gameDir))
+            throw new ArgumentException("Missing --game-dir.");
+        outDir = Path.GetFullPath(outDir ?? "out/dump");
+        Directory.CreateDirectory(outDir);
+
+        var tools = ToolLocator.Resolve();
+        using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
+
+        var ids = idArgs.Select(ParseObjectId).Distinct().ToList();
+        var dumped = 0;
+        foreach (var grp in ids.GroupBy(x => x.GroupId).OrderBy(g => g.Key))
+        {
+            var wanted = grp.Select(x => x.ObjectIndex).ToHashSet();
+            var objects = game.ReadGroupFiltered(grp.Key, wanted, readSubgroups: false, collectPayload: true);
+            var valid = game.ValidObjectCount(grp.Key);
+            foreach (var oid in grp)
+            {
+                if (oid.ObjectIndex >= valid || oid.ObjectIndex >= objects.Count)
+                {
+                    Console.WriteLine($"  [skip] {oid} out of range or past truncation ({valid})");
+                    continue;
+                }
+                var obj = objects[oid.ObjectIndex];
+                var file = Path.Combine(outDir, $"{obj.Type.Name}_{oid.GroupId}_{oid.ObjectIndex}.json");
+                File.WriteAllText(file, JsonExporter.Export(obj), PackerJson.Utf8NoBom);
+                Console.WriteLine($"  [ok] {oid} ({obj.Type.Name}) -> {Path.GetFileName(file)}");
+                dumped++;
+            }
+        }
+
+        if (uuidArgs.Count > 0)
+        {
+            var targetGuids = uuidArgs.Select(u => Guid.Parse(u)).ToHashSet();
+            var matches = new List<Dictionary<string, object?>>();
+            Console.WriteLine($"Scanning JointID & Skeleton objects for {targetGuids.Count} UUID(s)...");
+
+            // 1. Scan all JointID objects across the game (fast metadata filter -> filtered group reads)
+            var jointIdRefs = game.FindObjects("JointID", includeDerived: true).ToList();
+            foreach (var grp in jointIdRefs.GroupBy(x => x.Id.GroupId).OrderBy(g => g.Key))
+            {
+                var wanted = grp.Select(x => x.Id.ObjectIndex).ToHashSet();
+                var objects = game.ReadGroupFiltered(grp.Key, wanted, readSubgroups: false, collectPayload: true);
+                var valid = game.ValidObjectCount(grp.Key);
+                foreach (var (oid, _) in grp)
+                {
+                    if (oid.ObjectIndex >= valid || oid.ObjectIndex >= objects.Count) continue;
+                    var obj = objects[oid.ObjectIndex];
+                    if (TryExtractObjectUuid(obj, out var g) && targetGuids.Contains(g))
+                    {
+                        var file = Path.Combine(outDir, $"{obj.Type.Name}_{oid.GroupId}_{oid.ObjectIndex}.json");
+                        File.WriteAllText(file, JsonExporter.Export(obj), PackerJson.Utf8NoBom);
+                        matches.Add(new Dictionary<string, object?>
+                        {
+                            ["uuid"] = g.ToString(),
+                            ["matched_object_id"] = oid.ToString(),
+                            ["matched_type"] = obj.Type.Name,
+                            ["name"] = obj.Get<string>("Name") ?? obj.Get<string>("JointName"),
+                            ["raw_json"] = Path.GetFileName(file)
+                        });
+                        Console.WriteLine($"  [UUID HIT] {g} -> {oid} ({obj.Type.Name})");
+                    }
+                }
+            }
+
+            // 2. Also check dumped Skeletons' Joints lists for matching Joint UUIDs or JointID refs
+            PackerJson.WriteFile(Path.Combine(outDir, "uuid_resolution.json"), new
+            {
+                requested_uuids = uuidArgs,
+                matches
+            });
+            Console.WriteLine($"UUID scan complete: {matches.Count} hit(s) written to uuid_resolution.json");
+        }
+
+        Console.WriteLine($"Dumped {dumped}/{ids.Count} raw object(s) -> {outDir}");
+        return 0;
+    }
+
+    private static bool TryExtractObjectUuid(TypedObject obj, out Guid guid)
+    {
+        if (obj["ObjectUUID"] is TypedObject uuidObj)
+        {
+            var bytes = new byte[16];
+            var ok = true;
+            for (var i = 0; i < 16; i++)
+            {
+                if (uuidObj[$"Data{i}"] is sbyte sb) bytes[i] = unchecked((byte)sb);
+                else if (uuidObj[$"Data{i}"] is byte b) bytes[i] = b;
+                else { ok = false; break; }
+            }
+            if (ok)
+            {
+                guid = new Guid(
+                    BitConverter.ToUInt32(bytes, 0), BitConverter.ToUInt16(bytes, 4), BitConverter.ToUInt16(bytes, 6),
+                    bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+                return true;
+            }
+        }
+        if (obj["ObjectUUID"] is UuidRef ur)
+        {
+            guid = ur.ToGuid();
+            return true;
+        }
+        guid = Guid.Empty;
+        return false;
     }
 
     private static int RunCrawl(string[] args)
@@ -457,6 +584,7 @@ Usage:
   chiralpacker setup-tools [--tools-dir <dir>] [--force]
   chiralpacker find <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
+  chiralpacker dump  --game-dir <dir> --ids <g:i,...> [--resolve-uuids <uuid,...>] [--out <dir>]
   chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir>] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]
 """);
     }
