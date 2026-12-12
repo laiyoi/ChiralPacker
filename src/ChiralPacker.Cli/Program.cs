@@ -28,6 +28,7 @@ internal static class Program
                 "doctor" => RunDoctor(rest),
                 "setup-tools" => await RunSetupToolsAsync(rest),
                 "find" => RunFind(rest),
+                "find-audio" => RunFindAudio(rest),
                 "crawl" => RunCrawl(rest),
                 "dump" => RunDump(rest),
                 "pack" => RunPack(rest),
@@ -162,6 +163,98 @@ internal static class Program
                 StateMachineProfiles: []);
             PackerJson.WriteFile(outPath, profile);
             Console.WriteLine($"\nSaved patch-resilient profile -> {Path.GetFullPath(outPath)}");
+        }
+
+        return 0;
+    }
+
+    private static int RunFindAudio(string[] args)
+    {
+        if (args.Length == 0 || args[0].StartsWith('-'))
+        {
+            Console.Error.WriteLine("Usage: chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--parents] [--no-owners] [--max-hops 5] [--limit 30]");
+            return 1;
+        }
+
+        var query = args[0];
+        string? gameDir = null;
+        string? soundMapArg = null;
+        var exact = false;
+        var includeParents = false;
+        var resolveOwners = true;
+        var maxHops = 5;
+        var limit = 30;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--game-dir" when i + 1 < args.Length: gameDir = args[++i]; break;
+                case "--sound-map" when i + 1 < args.Length: soundMapArg = args[++i]; break;
+                case "--exact": exact = true; break;
+                case "--parents": includeParents = true; break;
+                case "--no-owners": resolveOwners = false; break;
+                case "--max-hops" when i + 1 < args.Length: maxHops = int.Parse(args[++i]); break;
+                case "--limit" when i + 1 < args.Length: limit = int.Parse(args[++i]); break;
+            }
+        }
+
+        var mapPath = AudioNameFinder.ResolveSoundMapPath(soundMapArg);
+        if (mapPath is null)
+        {
+            Console.Error.WriteLine("[ERROR] Could not find sound_wem_mapping*.json. Pass --sound-map <path> or set CHIRALPACKER_SOUND_MAP.");
+            return 1;
+        }
+
+        Console.WriteLine($"Using sound map: {mapPath}");
+        var rawHits = AudioNameFinder.QueryMapping(mapPath, query, exact, limit);
+        if (rawHits.Count == 0)
+        {
+            Console.WriteLine($"No audio entries matched '{query}'.");
+            return 0;
+        }
+
+        Console.WriteLine($"Matched {rawHits.Count} audio entry(ies) for '{query}'.");
+
+        gameDir ??= Environment.GetEnvironmentVariable("CHIRALPACKER_GAME_DIR");
+        DecimaGame? game = null;
+        try
+        {
+            if (resolveOwners && !string.IsNullOrWhiteSpace(gameDir))
+            {
+                var tools = ToolLocator.Resolve();
+                Console.WriteLine($"Opening DS2 game to reverse-trace owning EntityResource(s) (max {maxHops} hops)...");
+                game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
+            }
+            else if (resolveOwners)
+            {
+                Console.WriteLine("(Note: --game-dir not provided; showing mapping coordinates only without EntityResource reverse-trace.)");
+            }
+
+            var resolved = AudioNameFinder.ResolveWithOwners(game, rawHits, maxHops, includeParents, Console.WriteLine);
+            Console.WriteLine();
+            foreach (var h in resolved)
+            {
+                var e = h.Entry;
+                var wemPreview = string.Join(", ", e.AudioSources.Take(4).Select(s => s.WemId));
+                if (e.AudioSources.Count > 4) wemPreview += $", ... (+{e.AudioSources.Count - 4})";
+                Console.WriteLine($"[AUDIO] {e.ResourceName}  ({h.MatchReason})");
+                Console.WriteLine($"  GraphProgram : {e.GraphProgram ?? "(none)"}   ExposedData: {e.ExposedDataResource ?? "(none)"}   WwiseID: {e.WwiseIdValue?.ToString() ?? "-"} ({e.WwiseIdCoord ?? "-"})");
+                Console.WriteLine($"  TXTP         : {e.TxtpFilename ?? "(none)"}   WEMs: [{wemPreview}]");
+                if (h.OwnerEntities.Count > 0)
+                {
+                    foreach (var o in h.OwnerEntities)
+                        Console.WriteLine($"  [ENTITY] {o.EntityId} ({o.EntityType}, {o.Hops} hops)  chain: {o.Chain}");
+                }
+                else if (game is not null)
+                {
+                    Console.WriteLine("  [ENTITY] (no EntityResource found in same group; try --parents or higher --max-hops)");
+                }
+            }
+        }
+        finally
+        {
+            game?.Dispose();
         }
 
         return 0;
@@ -590,7 +683,8 @@ ChiralPacker — Death Stranding 2 (Decima) Entity Asset Closure Packer
 Usage:
   chiralpacker doctor [--game-dir <dir>] [--tools-dir <dir>] [--json]
   chiralpacker setup-tools [--tools-dir <dir>] [--force]
-  chiralpacker find <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
+  chiralpacker find       <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
+  chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--parents] [--no-owners] [--max-hops 5] [--limit 30]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
   chiralpacker dump  --game-dir <dir> --ids <g:i,...> [--resolve-uuids <uuid,...>] [--out <dir>]
   chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir> | --no-shared] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]

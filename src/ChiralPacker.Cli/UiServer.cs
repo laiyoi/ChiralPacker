@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using ChiralPacker.Core.Crawling;
 
 namespace ChiralPacker.Cli;
 
@@ -120,10 +121,12 @@ internal static class UiServer
             if (req.HttpMethod == "GET" && path == "/api/info")
             {
                 var profiles = DiscoverProfiles();
+                var soundMap = AudioNameFinder.ResolveSoundMapPath();
                 var payload = JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     profiles,
                     default_game_dir = defaultGameDir,
+                    default_sound_map = soundMap ?? "",
                     cwd = Environment.CurrentDirectory,
                     exe_path = Environment.ProcessPath
                 });

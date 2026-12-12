@@ -181,7 +181,7 @@
   <!-- Global settings -->
   <div class="card">
     <h2>全局路径设置（自动记忆）</h2>
-    <div class="grid-2">
+    <div class="grid-3">
       <label class="field">
         <span class="lbl">游戏目录 <code>--game-dir</code></span>
         <input id="g_gameDir" type="text" placeholder="K:\SteamLibrary\steamapps\common\DEATH STRANDING 2 - ON THE BEACH" />
@@ -190,6 +190,10 @@
         <span class="lbl">工具目录（可选） <code>--tools-dir</code></span>
         <input id="g_toolsDir" type="text" placeholder="留空自动探测（或 CHIRALPACKER_TOOLS_DIR）" />
       </label>
+      <label class="field">
+        <span class="lbl">音频映射表（可选） <code>--sound-map</code></span>
+        <input id="g_soundMap" type="text" placeholder="自动探测 sound_wem_mapping*.json" />
+      </label>
     </div>
   </div>
 
@@ -197,6 +201,7 @@
   <div class="tabs">
     <button class="tab active" data-tab="pack">Pack 打包实体</button>
     <button class="tab" data-tab="find">Find 搜索实体</button>
+    <button class="tab" data-tab="find-audio">Find Audio 音频反查</button>
     <button class="tab" data-tab="crawl">Crawl 依赖预览</button>
     <button class="tab" data-tab="dump">Dump 原始对象</button>
     <button class="tab" data-tab="doctor">Doctor / Setup</button>
@@ -300,6 +305,38 @@
     </div>
   </div>
 
+  <!-- FIND AUDIO -->
+  <div class="card pane" id="pane-find-audio">
+    <h2>Find Audio — 输入音频文件名 / WEM ID 反查坐标与所属实体</h2>
+    <div class="grid-3">
+      <label class="field">
+        <span class="lbl">音频名 / 文件名 / WEM ID <code>&lt;audio&gt;</code></span>
+        <input id="fa_query" type="text" placeholder="如 sd_sfx_odr_sam_mvmt_lp_slow.wav 或 319350554" />
+      </label>
+      <label class="field">
+        <span class="lbl">最大向上追溯跳数 <code>--max-hops</code></span>
+        <input id="fa_maxHops" type="number" min="1" max="10" value="5" />
+      </label>
+      <label class="field">
+        <span class="lbl">最大结果数 <code>--limit</code></span>
+        <input id="fa_limit" type="number" min="1" max="200" value="30" />
+      </label>
+    </div>
+    <div class="checks">
+      <label class="chk"><input type="checkbox" id="fa_exact" /> 精确匹配 <small>--exact</small></label>
+      <label class="chk"><input type="checkbox" id="fa_parents" /> 跨父组反查 <small>--parents</small></label>
+      <label class="chk"><input type="checkbox" id="fa_noOwners" /> 仅查映射表（不打开游戏包反查实体） <small>--no-owners</small></label>
+    </div>
+    <div id="audioEntityHitsWrap" style="display:none;">
+      <div class="section-title">反查到的所属 EntityResource（推荐：点击填入 Pack --root）</div>
+      <div class="hits" id="audioEntityHits"></div>
+    </div>
+    <div id="audioGraphHitsWrap" style="display:none;">
+      <div class="section-title">对应的 GraphProgram 坐标（点击填入 Dump --ids）</div>
+      <div class="hits" id="audioGraphHits"></div>
+    </div>
+  </div>
+
   <!-- CRAWL -->
   <div class="card pane" id="pane-crawl">
     <h2>Crawl — 预览资产依赖图（不导出大文件）</h2>
@@ -394,6 +431,8 @@ let isLiveServer = false;
 let currentTab = 'pack';
 let abortCtrl = null;
 let foundIds = new Set();
+let audioEntityIds = new Set();
+let audioGraphIds = new Set();
 
 const $ = id => document.getElementById(id);
 
@@ -453,6 +492,20 @@ function buildArgs() {
     if ($('f_noOwners').checked) args.push('--no-owners');
     const sp = $('f_saveProfile').value.trim();
     if (sp) args.push('--save-profile', sp);
+  } else if (currentTab === 'find-audio') {
+    args.push('find-audio');
+    const q = $('fa_query').value.trim();
+    if (q) args.push(q);
+    if (gameDir && !$('fa_noOwners').checked) args.push('--game-dir', gameDir);
+    const sm = $('g_soundMap').value.trim();
+    if (sm) args.push('--sound-map', sm);
+    if ($('fa_exact').checked) args.push('--exact');
+    if ($('fa_parents').checked) args.push('--parents');
+    if ($('fa_noOwners').checked) args.push('--no-owners');
+    const mh = $('fa_maxHops').value.trim();
+    if (mh && mh !== '5') args.push('--max-hops', mh);
+    const lim = $('fa_limit').value.trim();
+    if (lim && lim !== '30') args.push('--limit', lim);
   } else if (currentTab === 'crawl') {
     args.push('crawl');
     if (gameDir) args.push('--game-dir', gameDir);
@@ -497,6 +550,7 @@ function updatePreview() {
   try {
     localStorage.setItem('cp_gameDir', $('g_gameDir').value);
     localStorage.setItem('cp_toolsDir', $('g_toolsDir').value);
+    localStorage.setItem('cp_soundMap', $('g_soundMap').value);
   } catch {}
 }
 
@@ -525,6 +579,58 @@ function appendLog(line, cls = '') {
       }
       if (changed) renderFindHits();
     }
+  } else if (currentTab === 'find-audio') {
+    const em = line.match(/\[ENTITY\]\s+(\d+:\d+)/);
+    if (em && !audioEntityIds.has(em[1])) {
+      audioEntityIds.add(em[1]);
+      renderAudioHits();
+    }
+    const gm = line.match(/GraphProgram\s*:\s*(\d+:\d+)/);
+    if (gm && !audioGraphIds.has(gm[1])) {
+      audioGraphIds.add(gm[1]);
+      renderAudioHits();
+    }
+  }
+}
+
+function renderAudioHits() {
+  const ew = $('audioEntityHitsWrap'), eb = $('audioEntityHits');
+  ew.style.display = audioEntityIds.size ? 'block' : 'none';
+  eb.innerHTML = '';
+  for (const id of [...audioEntityIds].slice(0, 60)) {
+    const b = document.createElement('button');
+    b.className = 'hit-chip';
+    b.style.borderColor = '#22c55e';
+    b.style.color = '#86efac';
+    b.textContent = id;
+    b.title = '点击填入 Pack --root';
+    b.onclick = () => {
+      const cur = $('p_roots').value.split(/[,\s]+/).filter(Boolean);
+      if (!cur.includes(id)) cur.push(id);
+      $('p_roots').value = cur.join(',');
+      $('p_profileSelect').value = '';
+      switchTab('pack');
+      updatePreview();
+    };
+    eb.appendChild(b);
+  }
+
+  const gw = $('audioGraphHitsWrap'), gb = $('audioGraphHits');
+  gw.style.display = audioGraphIds.size ? 'block' : 'none';
+  gb.innerHTML = '';
+  for (const id of [...audioGraphIds].slice(0, 60)) {
+    const b = document.createElement('button');
+    b.className = 'hit-chip';
+    b.textContent = id;
+    b.title = '点击填入 Dump --ids';
+    b.onclick = () => {
+      const cur = $('d_ids').value.split(/[,\s]+/).filter(Boolean);
+      if (!cur.includes(id)) cur.push(id);
+      $('d_ids').value = cur.join(',');
+      switchTab('dump');
+      updatePreview();
+    };
+    gb.appendChild(b);
   }
 }
 
@@ -554,7 +660,10 @@ function renderFindHits() {
 function clearConsole() {
   $('console').innerHTML = '';
   foundIds.clear();
+  audioEntityIds.clear();
+  audioGraphIds.clear();
   renderFindHits();
+  renderAudioHits();
 }
 
 async function runArgs(args) {
@@ -641,8 +750,10 @@ async function init() {
   try {
     const savedGd = localStorage.getItem('cp_gameDir');
     const savedTd = localStorage.getItem('cp_toolsDir');
+    const savedSm = localStorage.getItem('cp_soundMap');
     if (savedGd) $('g_gameDir').value = savedGd;
     if (savedTd) $('g_toolsDir').value = savedTd;
+    if (savedSm) $('g_soundMap').value = savedSm;
   } catch {}
 
   if (location.protocol.startsWith('http')) {
@@ -654,6 +765,7 @@ async function init() {
       $('btnRun').disabled = false;
       $('btnQuickDoctor').disabled = false;
       if (!$('g_gameDir').value && info.default_game_dir) $('g_gameDir').value = info.default_game_dir;
+      if (!$('g_soundMap').value && info.default_sound_map) $('g_soundMap').value = info.default_sound_map;
       for (const selId of ['p_profileSelect', 'c_profileSelect']) {
         const sel = $(selId);
         for (const p of (info.profiles || [])) {
