@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ChiralPacker — DS2 资产打包台</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #131a23;
+    --panel2: #19222e;
+    --border: #263445;
+    --text: #e4edf7;
+    --muted: #8aa0b8;
+    --accent: #38bdf8;
+    --accent-dim: #0c4a6e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+    --ok: #22c55e;
+    --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 17px; letter-spacing: 0.5px; color: var(--accent); }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .badge.live { border-color: var(--ok); color: var(--ok); background: rgba(34,197,94,0.1); }
+  .badge.static { border-color: var(--warn); color: var(--warn); background: rgba(245,158,11,0.1); }
+  .container { max-width: 1120px; margin: 16px auto; padding: 0 16px 28px; display: grid; gap: 14px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .card h2 { margin: 0 0 10px; font-size: 14px; color: var(--accent); font-weight: 600; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 14px; }
+  label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  label.field span.lbl { display: flex; justify-content: space-between; align-items: center; }
+  label.field code { color: var(--accent); font-family: var(--mono); font-size: 11px; }
+  input[type="text"], input[type="number"], select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+    font-size: 13px;
+    font-family: var(--mono);
+    width: 100%;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  .checks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; }
+  .chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--text);
+    user-select: none;
+  }
+  .chk input { accent-color: var(--accent); width: 15px; height: 15px; }
+  .chk small { color: var(--muted); font-size: 11px; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab {
+    background: var(--panel2);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 14px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .tab.active { background: var(--accent-dim); color: #fff; border-color: var(--accent); }
+  .pane { display: none; }
+  .pane.active { display: grid; gap: 12px; }
+  .section-title {
+    font-size: 12px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 4px;
+    margin: 4px 0 6px;
+  }
+  .cmd-box {
+    background: #06090d;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: #a5f3fc;
+    word-break: break-all;
+    white-space: pre-wrap;
+  }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  button.btn {
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  button.btn:hover { border-color: var(--accent); }
+  button.btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.btn.primary:hover { background: #0369a1; }
+  button.btn.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
+  button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  #console {
+    background: #05080c;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    height: 290px;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: #cbd5e1;
+  }
+  .log-err { color: #f87171; }
+  .log-sys { color: #38bdf8; }
+  .log-ok  { color: #4ade80; }
+  .hits { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .hit-chip {
+    background: var(--panel2);
+    border: 1px solid var(--accent-dim);
+    color: #bae6fd;
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .hit-chip:hover { border-color: var(--accent); background: var(--accent-dim); }
+  .hint { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>ChiralPacker</h1>
+    <span class="hint">Death Stranding 2 通用资产打包工具</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;">
+    <span id="modeBadge" class="badge static">检测模式中…</span>
+    <button class="btn" onclick="quickRun(['doctor'])" id="btnQuickDoctor" disabled>检查环境 (doctor)</button>
+  </div>
+</header>
+
+<div class="container">
+  <!-- Global settings -->
+  <div class="card">
+    <h2>全局路径设置（自动记忆）</h2>
+    <div class="grid-2">
+      <label class="field">
+        <span class="lbl">游戏目录 <code>--game-dir</code></span>
+        <input id="g_gameDir" type="text" placeholder="K:\SteamLibrary\steamapps\common\DEATH STRANDING 2 - ON THE BEACH" />
+      </label>
+      <label class="field">
+        <span class="lbl">工具目录（可选） <code>--tools-dir</code></span>
+        <input id="g_toolsDir" type="text" placeholder="留空自动探测（或 CHIRALPACKER_TOOLS_DIR）" />
+      </label>
+    </div>
+  </div>
+
+  <!-- Subcommand tabs -->
+  <div class="tabs">
+    <button class="tab active" data-tab="pack">Pack 打包实体</button>
+    <button class="tab" data-tab="find">Find 搜索实体</button>
+    <button class="tab" data-tab="crawl">Crawl 依赖预览</button>
+    <button class="tab" data-tab="dump">Dump 原始对象</button>
+    <button class="tab" data-tab="doctor">Doctor / Setup</button>
+  </div>
+
+  <!-- PACK -->
+  <div class="card pane active" id="pane-pack">
+    <h2>Pack — 一键打包完整资产包</h2>
+    <div class="grid-3">
+      <label class="field">
+        <span class="lbl">Profile 预设 <code>--profile</code></span>
+        <select id="p_profileSelect">
+          <option value="">（不使用 Profile，手动填 Root）</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="lbl">手动指定 Root（逗号分隔） <code>--root</code></span>
+        <input id="p_roots" type="text" placeholder="例如 31126:88 或 31126:88,31126:6696" />
+      </label>
+      <label class="field">
+        <span class="lbl">输出包名（可选） <code>--name</code></span>
+        <input id="p_name" type="text" placeholder="留空使用 Profile 名或 Root" />
+      </label>
+      <label class="field">
+        <span class="lbl">输出根目录 <code>--out</code></span>
+        <input id="p_out" type="text" value="out" />
+      </label>
+      <label class="field">
+        <span class="lbl">公共贴图共享目录（可选） <code>--shared-dir</code></span>
+        <input id="p_sharedDir" type="text" placeholder="例如 out/_shared" />
+      </label>
+      <label class="field">
+        <span class="lbl">Wwise 缓存目录（可选） <code>--wwiser-cache</code></span>
+        <input id="p_wwiserCache" type="text" placeholder="留空自动使用默认缓存" />
+      </label>
+    </div>
+
+    <div class="section-title">模型与贴图</div>
+    <div class="checks">
+      <label class="chk"><input type="checkbox" id="p_allLods" /> 导出全部 LOD <small>--all-lods</small></label>
+      <label class="chk"><input type="checkbox" id="p_noPng" /> 跳过 PNG 解码（仅 DDS） <small>--no-png</small></label>
+      <label class="chk"><input type="checkbox" id="p_excludePaint" /> 排除通用血迹/锈迹 <small>--exclude-common-paint</small></label>
+      <label class="chk"><input type="checkbox" id="p_flipNormalY" /> 法线翻转 Y（OpenGL） <small>--flip-normal-y</small></label>
+    </div>
+
+    <div class="section-title">动画与原生逻辑</div>
+    <div class="checks">
+      <label class="chk"><input type="checkbox" id="p_noAnim" /> 跳过动画导出 <small>--no-animations</small></label>
+      <label class="chk"><input type="checkbox" id="p_keepEdge" /> 保留原始 EdgeAnim 文件 <small>--keep-raw-edge</small></label>
+      <label class="chk"><input type="checkbox" id="p_noExe" /> 跳过 DS2.exe 原生分析 <small>--no-exe-analysis</small></label>
+    </div>
+
+    <div class="section-title">音频 (Wwise / wwiser / vgmstream)</div>
+    <div class="grid-3">
+      <label class="field">
+        <span class="lbl">变体渲染模式 <code>--audio-variants</code></span>
+        <select id="p_audioVariants">
+          <option value="default">default（默认代表性混音）</option>
+          <option value="all">all（导出全部变体）</option>
+          <option value="none">none（仅 WEM/TXTP 不转 WAV）</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="lbl">随机池采样数 <code>--random-samples</code></span>
+        <input id="p_randomSamples" type="number" min="1" max="32" value="3" />
+      </label>
+      <div class="checks" style="align-self:end;padding-bottom:6px;">
+        <label class="chk"><input type="checkbox" id="p_noAudio" /> 跳过音频 <small>--no-audio</small></label>
+        <label class="chk"><input type="checkbox" id="p_haptics" /> 保留手柄振动轨 <small>--export-haptics</small></label>
+        <label class="chk"><input type="checkbox" id="p_audioLayers" /> 分轨导出 <small>--export-audio-layers</small></label>
+      </div>
+    </div>
+  </div>
+
+  <!-- FIND -->
+  <div class="card pane" id="pane-find">
+    <h2>Find — 按关键词搜索实体 / 组件</h2>
+    <div class="grid-3">
+      <label class="field">
+        <span class="lbl">搜索关键词 <code>&lt;pattern&gt;</code></span>
+        <input id="f_pattern" type="text" placeholder="例如 odradek / bbpod / truck" />
+      </label>
+      <label class="field">
+        <span class="lbl">最大结果数 <code>--limit</code></span>
+        <input id="f_limit" type="number" min="1" max="500" value="50" />
+      </label>
+      <label class="field">
+        <span class="lbl">顺手保存为 Profile（可选） <code>--save-profile</code></span>
+        <input id="f_saveProfile" type="text" placeholder="例如 my_entity" />
+      </label>
+    </div>
+    <div class="checks">
+      <label class="chk"><input type="checkbox" id="f_exact" /> 精确匹配 <small>--exact</small></label>
+      <label class="chk"><input type="checkbox" id="f_parents" /> 展开父类继承 <small>--parents</small></label>
+      <label class="chk"><input type="checkbox" id="f_noOwners" /> 不反查所属 EntityResource <small>--no-owners</small></label>
+    </div>
+    <div id="findHitsWrap" style="display:none;">
+      <div class="section-title">识别到的对象 ID（点击直接填入 Pack --root）</div>
+      <div class="hits" id="findHits"></div>
+    </div>
+  </div>
+
+  <!-- CRAWL -->
+  <div class="card pane" id="pane-crawl">
+    <h2>Crawl — 预览资产依赖图（不导出大文件）</h2>
+    <div class="grid-3">
+      <label class="field">
+        <span class="lbl">Profile 预设 <code>--profile</code></span>
+        <select id="c_profileSelect">
+          <option value="">（手动填 Root）</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="lbl">Root 对象（逗号分隔） <code>--root</code></span>
+        <input id="c_roots" type="text" placeholder="例如 31126:88" />
+      </label>
+      <label class="field">
+        <span class="lbl">保存 JSON 路径（可选） <code>--out</code></span>
+        <input id="c_out" type="text" placeholder="例如 out/crawl_preview.json" />
+      </label>
+      <label class="field">
+        <span class="lbl">最大深度 <code>--max-depth</code></span>
+        <input id="c_maxDepth" type="number" min="1" max="64" value="16" />
+      </label>
+      <label class="field">
+        <span class="lbl">探测深度 <code>--max-probe-depth</code></span>
+        <input id="c_maxProbe" type="number" min="0" max="16" value="3" />
+      </label>
+      <div class="checks" style="align-self:end;padding-bottom:6px;">
+        <label class="chk"><input type="checkbox" id="c_edges" /> 记录引用边 <small>--edges</small></label>
+      </div>
+    </div>
+  </div>
+
+  <!-- DUMP -->
+  <div class="card pane" id="pane-dump">
+    <h2>Dump — 导出指定对象原始 JSON &amp; UUID 反查</h2>
+    <div class="grid-2">
+      <label class="field">
+        <span class="lbl">对象 ID 列表（逗号分隔） <code>--ids</code></span>
+        <input id="d_ids" type="text" placeholder="例如 31126:6696,31126:25275,31126:1667" />
+      </label>
+      <label class="field">
+        <span class="lbl">输出目录 <code>--out</code></span>
+        <input id="d_out" type="text" value="out/dump" />
+      </label>
+    </div>
+    <label class="field">
+      <span class="lbl">反查 JointID UUID（可选，逗号分隔） <code>--resolve-uuids</code></span>
+      <input id="d_uuids" type="text" placeholder="例如 97f784e9-cd22-5c44-bc40-6e8abf539873,719c3ca8-138d-ff49-8715-4d05abf4f224" />
+    </label>
+  </div>
+
+  <!-- DOCTOR / SETUP -->
+  <div class="card pane" id="pane-doctor">
+    <h2>Doctor / Setup Tools — 环境检查与外部工具安装</h2>
+    <div class="grid-2">
+      <label class="field">
+        <span class="lbl">操作</span>
+        <select id="t_sub">
+          <option value="doctor">doctor — 检查本地工具链与游戏目录</option>
+          <option value="setup-tools">setup-tools — 自动下载 wwiser / vgmstream</option>
+        </select>
+      </label>
+      <div class="checks" style="align-self:end;padding-bottom:6px;">
+        <label class="chk"><input type="checkbox" id="t_json" /> JSON 输出 <small>doctor --json</small></label>
+        <label class="chk"><input type="checkbox" id="t_force" /> 强制重新下载 <small>setup-tools --force</small></label>
+      </div>
+    </div>
+  </div>
+
+  <!-- Command preview & runner -->
+  <div class="card">
+    <h2>生成的 CLI 命令</h2>
+    <div class="cmd-box" id="cmdPreview">chiralpacker pack ...</div>
+    <div class="actions">
+      <button class="btn primary" id="btnRun" onclick="runCurrent()" disabled>▶ 运行</button>
+      <button class="btn danger" id="btnStop" onclick="stopRun()" disabled>⏹ 停止</button>
+      <button class="btn" onclick="copyCmd()">📋 复制命令</button>
+      <button class="btn" onclick="clearConsole()">清空日志</button>
+      <span id="runStatus" class="hint"></span>
+    </div>
+  </div>
+
+  <!-- Streaming console -->
+  <div class="card">
+    <h2>实时输出日志</h2>
+    <div id="console">等待操作…</div>
+  </div>
+</div>
+
+<script>
+let isLiveServer = false;
+let currentTab = 'pack';
+let abortCtrl = null;
+let foundIds = new Set();
+
+const $ = id => document.getElementById(id);
+
+function quoteArg(a) {
+  if (!a) return '""';
+  return /[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a;
+}
+
+function buildArgs() {
+  const gameDir = $('g_gameDir').value.trim();
+  const toolsDir = $('g_toolsDir').value.trim();
+  const args = [];
+
+  if (currentTab === 'pack') {
+    args.push('pack');
+    if (gameDir) args.push('--game-dir', gameDir);
+    if (toolsDir) args.push('--tools-dir', toolsDir);
+    const prof = $('p_profileSelect').value.trim();
+    if (prof) args.push('--profile', prof);
+    const roots = $('p_roots').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+    for (const r of roots) args.push('--root', r);
+    const out = $('p_out').value.trim();
+    if (out) args.push('--out', out);
+    const name = $('p_name').value.trim();
+    if (name) args.push('--name', name);
+    const shared = $('p_sharedDir').value.trim();
+    if (shared) args.push('--shared-dir', shared);
+    const wcache = $('p_wwiserCache').value.trim();
+    if (wcache) args.push('--wwiser-cache', wcache);
+
+    if ($('p_allLods').checked) args.push('--all-lods');
+    if ($('p_noPng').checked) args.push('--no-png');
+    if ($('p_excludePaint').checked) args.push('--exclude-common-paint');
+    if ($('p_flipNormalY').checked) args.push('--flip-normal-y');
+    if ($('p_noAnim').checked) args.push('--no-animations');
+    if ($('p_keepEdge').checked) args.push('--keep-raw-edge');
+    if ($('p_noExe').checked) args.push('--no-exe-analysis');
+    if ($('p_noAudio').checked) args.push('--no-audio');
+    const av = $('p_audioVariants').value;
+    if (av && av !== 'default') args.push('--audio-variants', av);
+    const rs = $('p_randomSamples').value.trim();
+    if (rs && rs !== '3') args.push('--random-samples', rs);
+    if ($('p_haptics').checked) args.push('--export-haptics');
+    if ($('p_audioLayers').checked) args.push('--export-audio-layers');
+  } else if (currentTab === 'find') {
+    args.push('find');
+    const pat = $('f_pattern').value.trim();
+    if (pat) args.push(pat);
+    if (gameDir) args.push('--game-dir', gameDir);
+    const lim = $('f_limit').value.trim();
+    if (lim && lim !== '50') args.push('--limit', lim);
+    if ($('f_exact').checked) args.push('--exact');
+    if ($('f_parents').checked) args.push('--parents');
+    if ($('f_noOwners').checked) args.push('--no-owners');
+    const sp = $('f_saveProfile').value.trim();
+    if (sp) args.push('--save-profile', sp);
+  } else if (currentTab === 'crawl') {
+    args.push('crawl');
+    if (gameDir) args.push('--game-dir', gameDir);
+    const prof = $('c_profileSelect').value.trim();
+    if (prof) args.push('--profile', prof);
+    const roots = $('c_roots').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+    for (const r of roots) args.push('--root', r);
+    const out = $('c_out').value.trim();
+    if (out) args.push('--out', out);
+    const md = $('c_maxDepth').value.trim();
+    if (md && md !== '16') args.push('--max-depth', md);
+    const mp = $('c_maxProbe').value.trim();
+    if (mp && mp !== '3') args.push('--max-probe-depth', mp);
+    if ($('c_edges').checked) args.push('--edges');
+  } else if (currentTab === 'dump') {
+    args.push('dump');
+    if (gameDir) args.push('--game-dir', gameDir);
+    const ids = $('d_ids').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+    if (ids.length) args.push('--ids', ids.join(','));
+    const uuids = $('d_uuids').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+    if (uuids.length) args.push('--resolve-uuids', uuids.join(','));
+    const out = $('d_out').value.trim();
+    if (out) args.push('--out', out);
+  } else if (currentTab === 'doctor') {
+    const sub = $('t_sub').value;
+    args.push(sub);
+    if (sub === 'doctor') {
+      if (gameDir) args.push('--game-dir', gameDir);
+      if (toolsDir) args.push('--tools-dir', toolsDir);
+      if ($('t_json').checked) args.push('--json');
+    } else {
+      if (toolsDir) args.push('--tools-dir', toolsDir);
+      if ($('t_force').checked) args.push('--force');
+    }
+  }
+  return args;
+}
+
+function updatePreview() {
+  const args = buildArgs();
+  $('cmdPreview').textContent = 'chiralpacker ' + args.map(quoteArg).join(' ');
+  try {
+    localStorage.setItem('cp_gameDir', $('g_gameDir').value);
+    localStorage.setItem('cp_toolsDir', $('g_toolsDir').value);
+  } catch {}
+}
+
+function copyCmd() {
+  const txt = $('cmdPreview').textContent;
+  navigator.clipboard?.writeText(txt).then(() => {
+    $('runStatus').textContent = '已复制到剪贴板';
+    setTimeout(() => { if ($('runStatus').textContent === '已复制到剪贴板') $('runStatus').textContent = ''; }, 1800);
+  });
+}
+
+function appendLog(line, cls = '') {
+  const el = $('console');
+  const span = document.createElement('div');
+  if (cls) span.className = cls;
+  span.textContent = line;
+  el.appendChild(span);
+  el.scrollTop = el.scrollHeight;
+
+  if (currentTab === 'find') {
+    const matches = line.match(/\b\d{3,6}:\d{1,6}\b/g);
+    if (matches) {
+      let changed = false;
+      for (const m of matches) {
+        if (!foundIds.has(m)) { foundIds.add(m); changed = true; }
+      }
+      if (changed) renderFindHits();
+    }
+  }
+}
+
+function renderFindHits() {
+  const wrap = $('findHitsWrap');
+  const box = $('findHits');
+  if (foundIds.size === 0) { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'block';
+  box.innerHTML = '';
+  for (const id of [...foundIds].slice(0, 60)) {
+    const b = document.createElement('button');
+    b.className = 'hit-chip';
+    b.textContent = id;
+    b.title = '点击添加到 Pack --root';
+    b.onclick = () => {
+      const cur = $('p_roots').value.split(/[,\s]+/).filter(Boolean);
+      if (!cur.includes(id)) cur.push(id);
+      $('p_roots').value = cur.join(',');
+      $('p_profileSelect').value = '';
+      switchTab('pack');
+      updatePreview();
+    };
+    box.appendChild(b);
+  }
+}
+
+function clearConsole() {
+  $('console').innerHTML = '';
+  foundIds.clear();
+  renderFindHits();
+}
+
+async function runArgs(args) {
+  if (!isLiveServer) return;
+  clearConsole();
+  $('btnRun').disabled = true;
+  $('btnStop').disabled = false;
+  $('runStatus').textContent = '运行中…';
+  appendLog('$ chiralpacker ' + args.map(quoteArg).join(' '), 'log-sys');
+
+  abortCtrl = new AbortController();
+  try {
+    const resp = await fetch('/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args }),
+      signal: abortCtrl.signal
+    });
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const part of parts) {
+        const line = part.replace(/^data:\s?/, '');
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line);
+          if (ev.type === 'stdout') appendLog(ev.text);
+          else if (ev.type === 'stderr') appendLog(ev.text, 'log-err');
+          else if (ev.type === 'exit') {
+            appendLog(`[进程退出，代码 ${ev.code}]`, ev.code === 0 ? 'log-ok' : 'log-err');
+            $('runStatus').textContent = ev.code === 0 ? '完成 (exit 0)' : `失败 (exit ${ev.code})`;
+          }
+        } catch {
+          appendLog(line);
+        }
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') appendLog('[连接错误] ' + e.message, 'log-err');
+  } finally {
+    $('btnRun').disabled = false;
+    $('btnStop').disabled = true;
+    abortCtrl = null;
+  }
+}
+
+function runCurrent() { runArgs(buildArgs()); }
+
+function quickRun(baseArgs) {
+  const args = [...baseArgs];
+  const gd = $('g_gameDir').value.trim();
+  const td = $('g_toolsDir').value.trim();
+  if (gd) args.push('--game-dir', gd);
+  if (td) args.push('--tools-dir', td);
+  runArgs(args);
+}
+
+async function stopRun() {
+  try { await fetch('/api/stop', { method: 'POST' }); } catch {}
+  abortCtrl?.abort();
+  $('runStatus').textContent = '已停止';
+}
+
+function switchTab(name) {
+  currentTab = name;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
+  updatePreview();
+}
+
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
+document.querySelectorAll('input, select').forEach(el => {
+  el.addEventListener('input', updatePreview);
+  el.addEventListener('change', updatePreview);
+});
+
+async function init() {
+  try {
+    const savedGd = localStorage.getItem('cp_gameDir');
+    const savedTd = localStorage.getItem('cp_toolsDir');
+    if (savedGd) $('g_gameDir').value = savedGd;
+    if (savedTd) $('g_toolsDir').value = savedTd;
+  } catch {}
+
+  if (location.protocol.startsWith('http')) {
+    try {
+      const info = await fetch('/api/info').then(r => r.json());
+      isLiveServer = true;
+      $('modeBadge').textContent = '本地服务已连接';
+      $('modeBadge').className = 'badge live';
+      $('btnRun').disabled = false;
+      $('btnQuickDoctor').disabled = false;
+      if (!$('g_gameDir').value && info.default_game_dir) $('g_gameDir').value = info.default_game_dir;
+      for (const selId of ['p_profileSelect', 'c_profileSelect']) {
+        const sel = $(selId);
+        for (const p of (info.profiles || [])) {
+          const opt = document.createElement('option');
+          opt.value = p;
+          opt.textContent = p;
+          sel.appendChild(opt);
+        }
+      }
+      appendLog(`已连接到 ChiralPacker 本地服务 (工作目录: ${info.cwd})`, 'log-sys');
+    } catch {
+      setStaticMode();
+    }
+  } else {
+    setStaticMode();
+  }
+  updatePreview();
+}
+
+function setStaticMode() {
+  isLiveServer = false;
+  $('modeBadge').textContent = '静态命令生成模式（运行 chiralpacker ui 可一键执行）';
+  $('modeBadge').className = 'badge static';
+  // Provide built-in fallback profiles
+  for (const selId of ['p_profileSelect', 'c_profileSelect']) {
+    const sel = $(selId);
+    for (const p of ['bb_pod', 'odradek']) {
+      const opt = document.createElement('option');
+      opt.value = p;
+      opt.textContent = p;
+      sel.appendChild(opt);
+    }
+  }
+}
+
+init();
+</script>
+</body>
+</html>

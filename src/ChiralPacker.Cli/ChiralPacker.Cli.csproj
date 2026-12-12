@@ -18,6 +18,7 @@
   <ItemGroup>
     <None Include="..\..\tools\wwiser\wwiser_cli.py" Link="tools\wwiser\wwiser_cli.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\profiles\**\*" Link="profiles\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ui\index.html" Link="ui\index.html" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

@@ -31,6 +31,7 @@ internal static class Program
                 "crawl" => RunCrawl(rest),
                 "dump" => RunDump(rest),
                 "pack" => RunPack(rest),
+                "ui" or "gui" => await UiServer.RunAsync(rest),
                 _ => UnknownCommand(cmd)
             };
         }
@@ -586,6 +587,7 @@ Usage:
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
   chiralpacker dump  --game-dir <dir> --ids <g:i,...> [--resolve-uuids <uuid,...>] [--out <dir>]
   chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir>] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]
+  chiralpacker ui    [--port 5290] [--game-dir <dir>] [--no-open]
 """);
     }
 }
