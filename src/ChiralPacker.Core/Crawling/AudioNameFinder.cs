@@ -179,7 +179,7 @@ public static class AudioNameFinder
     public static List<AudioSearchHit> ResolveWithOwners(
         DecimaGame? game,
         List<(AudioMapEntry Entry, string Reason)> matches,
-        int maxHops = 6,
+        int maxHops = 8,
         bool includeParentGroups = true,
         int maxParentGroupsPerHop = 64,
         Action<string>? log = null)
@@ -220,8 +220,11 @@ public static class AudioNameFinder
 
         // Cache indexed groups so each group is ReadGroup()'d at most once across all hops!
         // reverseEdges[targetId] -> list of (sourceId, sourceType)
+        // animToSkeleton[animId] -> skeletonId (generic bridge for animation-event-driven sounds)
         var indexedGroups = new HashSet<int>();
         var reverseEdges = new Dictionary<ObjectId, List<(ObjectId SourceId, string SourceType)>>();
+        var animToSkeleton = new Dictionary<ObjectId, ObjectId>();
+        var skeletonIds = new HashSet<ObjectId>();
 
         void EnsureGroupIndexed(int gid)
         {
@@ -235,6 +238,12 @@ public static class AudioNameFinder
                 var obj = objects[i];
                 var sourceId = new ObjectId(gid, i);
                 var sourceType = obj.Type.Name;
+                if (sourceType == "Skeleton")
+                    skeletonIds.Add(sourceId);
+                else if (sourceType.EndsWith("AnimationResource", StringComparison.Ordinal) &&
+                         obj["Skeleton"] is ObjectRef skelRef)
+                    animToSkeleton[sourceId] = skelRef.Id;
+
                 var targets = new HashSet<ObjectId>();
                 CollectObjectRefs(obj, targets);
                 foreach (var tid in targets)
@@ -291,9 +300,14 @@ public static class AudioNameFinder
             foreach (var (targetId, origins) in frontier)
             {
                 if (!reverseEdges.TryGetValue(targetId, out var incoming)) continue;
+                var targetIsSkeleton = skeletonIds.Contains(targetId);
                 foreach (var (sourceId, sourceType) in incoming)
                 {
                     if (!groupsNeeded.Contains(sourceId.GroupId)) continue;
+                    // When stepping upward from a Skeleton bridge, skip bouncing back into other animations
+                    if (targetIsSkeleton && sourceType.EndsWith("AnimationResource", StringComparison.Ordinal))
+                        continue;
+
                     foreach (var (seed, chain) in origins)
                     {
                         var vis = visitedPerSeed[seed];
@@ -319,6 +333,21 @@ public static class AudioNameFinder
                             }
                             if (nlist.Count < 12)
                                 nlist.Add((seed, newChain));
+
+                            // Generic Animation -> Skeleton bridge: an animation's outgoing .Skeleton ref
+                            // leads directly to the owning ArtPartsModelResource / SkinnedModelResource / EntityResource!
+                            if (animToSkeleton.TryGetValue(sourceId, out var skelId) && vis.Add(skelId))
+                            {
+                                skeletonIds.Add(skelId);
+                                var skelChain = $"{newChain} -[Skeleton]-> Skeleton({skelId})";
+                                if (!nextFrontier.TryGetValue(skelId, out var slist))
+                                {
+                                    slist = [];
+                                    nextFrontier[skelId] = slist;
+                                }
+                                if (slist.Count < 12)
+                                    slist.Add((seed, skelChain));
+                            }
                         }
                     }
                 }

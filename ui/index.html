@@ -316,7 +316,7 @@
       </label>
       <label class="field">
         <span class="lbl">最大向上追溯跳数 <code>--max-hops</code></span>
-        <input id="fa_maxHops" type="number" min="1" max="15" value="6" />
+        <input id="fa_maxHops" type="number" min="1" max="15" value="8" />
       </label>
       <label class="field">
         <span class="lbl">最大结果数 <code>--limit</code></span>
@@ -539,7 +539,7 @@ function buildArgs() {
     if ($('fa_noParents').checked) args.push('--no-parents');
     if ($('fa_noOwners').checked) args.push('--no-owners');
     const mh = $('fa_maxHops').value.trim();
-    if (mh && mh !== '6') args.push('--max-hops', mh);
+    if (mh && mh !== '8') args.push('--max-hops', mh);
     const lim = $('fa_limit').value.trim();
     if (lim && lim !== '30') args.push('--limit', lim);
   } else if (currentTab === 'parts') {

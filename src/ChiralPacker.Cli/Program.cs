@@ -184,7 +184,7 @@ internal static class Program
         var exact = false;
         var includeParents = true;
         var resolveOwners = true;
-        var maxHops = 6;
+        var maxHops = 8;
         var maxParentGroups = 64;
         var limit = 30;
 
@@ -795,7 +795,7 @@ Usage:
   chiralpacker doctor [--game-dir <dir>] [--tools-dir <dir>] [--json]
   chiralpacker setup-tools [--tools-dir <dir>] [--force]
   chiralpacker find       <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
-  chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--no-parents] [--no-owners] [--max-hops 6] [--limit 30]
+  chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--no-parents] [--no-owners] [--max-hops 8] [--limit 30]
   chiralpacker list-parts --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--filter <kw>] [--out <file.json>]
   chiralpacker find-part  <texture_keyword> --game-dir <dir> [--group <gid>] [--limit 50] [--no-parents] [--max-hops 5]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
