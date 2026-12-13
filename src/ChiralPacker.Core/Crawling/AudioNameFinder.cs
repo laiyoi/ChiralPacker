@@ -187,13 +187,16 @@ public static class AudioNameFinder
         if (game is null || matches.Count == 0)
             return matches.Select(m => new AudioSearchHit(m.Entry, m.Reason, [])).ToList();
 
-        // Collect seed ObjectIds per match (include GraphProgram, ExposedDataResource, WwiseIdCoord as fallback seeds)
+        // Collect seed ObjectIds per match: prefer exact GraphProgram; only fall back to WwiseIdCoord
+        // when GraphProgram is absent (multiple entities often share the same underlying WwiseID event).
         var seedsPerMatch = new List<(AudioMapEntry Entry, string Reason, List<ObjectId> Seeds)>();
         foreach (var (entry, reason) in matches)
         {
             var seeds = new List<ObjectId>();
-            if (TryParseId(entry.GraphProgram, out var gpId)) seeds.Add(gpId);
-            if (TryParseId(entry.WwiseIdCoord, out var wId) && !seeds.Contains(wId)) seeds.Add(wId);
+            if (TryParseId(entry.GraphProgram, out var gpId))
+                seeds.Add(gpId);
+            else if (TryParseId(entry.WwiseIdCoord, out var wId))
+                seeds.Add(wId);
             seedsPerMatch.Add((entry, reason, seeds));
         }
 
