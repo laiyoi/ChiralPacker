@@ -2,14 +2,22 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using ChiralPacker.Core.Config;
 using ChiralPacker.Core.Crawling;
+using ChiralPacker.Core.Exporters;
+using OdradekSharp.Ds2;
+using OdradekSharp.Rtti;
 
 namespace ChiralPacker.Cli;
 
 internal static class UiServer
 {
+    private static readonly JsonSerializerOptions SnakeJson = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     private static readonly object ProcessLock = new();
+    private static readonly object GameLock = new();
     private static Process? _activeProcess;
+    private static DecimaGame? _cachedGame;
+    private static string? _cachedGameDir;
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -95,6 +103,12 @@ internal static class UiServer
         finally
         {
             StopActiveProcess();
+            lock (GameLock)
+            {
+                _cachedGame?.Dispose();
+                _cachedGame = null;
+                _cachedGameDir = null;
+            }
         }
 
         return 0;
@@ -130,6 +144,40 @@ internal static class UiServer
                     cwd = Environment.CurrentDirectory,
                     exe_path = Environment.ProcessPath
                 });
+                res.ContentType = "application/json; charset=utf-8";
+                res.ContentLength64 = payload.Length;
+                await res.OutputStream.WriteAsync(payload);
+                res.Close();
+                return;
+            }
+
+            if (req.HttpMethod == "GET" && path is "/api/preview/entity" or "/api/preview/mesh")
+            {
+                var idStr = req.QueryString["id"]?.Trim() ?? "";
+                var gd = req.QueryString["gameDir"]?.Trim();
+                if (string.IsNullOrWhiteSpace(gd)) gd = defaultGameDir;
+                if (string.IsNullOrWhiteSpace(gd))
+                    throw new ArgumentException("请先在顶部填写游戏目录 (--game-dir)。");
+                if (!TryParseObjectId(idStr, out var oid))
+                    throw new ArgumentException($"无效的对象坐标 '{idStr}'，应为 Group:Index（例如 499:478）。");
+
+                byte[] payload;
+                lock (GameLock)
+                {
+                    var game = GetOrOpenGame(gd);
+                    if (path == "/api/preview/entity")
+                    {
+                        var info = EntityPreviewService.InspectEntity(game, oid);
+                        payload = JsonSerializer.SerializeToUtf8Bytes(info, SnakeJson);
+                    }
+                    else
+                    {
+                        var maxMeshes = int.TryParse(req.QueryString["maxMeshes"], out var mm) ? Math.Clamp(mm, 1, 256) : 96;
+                        var mesh = EntityPreviewService.Extract3DPreview(game, oid, maxMeshes);
+                        payload = JsonSerializer.SerializeToUtf8Bytes(mesh, SnakeJson);
+                    }
+                }
+
                 res.ContentType = "application/json; charset=utf-8";
                 res.ContentLength64 = payload.Length;
                 await res.OutputStream.WriteAsync(payload);
@@ -274,6 +322,29 @@ internal static class UiServer
                     _activeProcess = null;
             }
         }
+    }
+
+    private static DecimaGame GetOrOpenGame(string gameDir)
+    {
+        var full = Path.GetFullPath(gameDir);
+        if (_cachedGame is not null && string.Equals(_cachedGameDir, full, StringComparison.OrdinalIgnoreCase))
+            return _cachedGame;
+
+        _cachedGame?.Dispose();
+        var tools = ToolLocator.Resolve();
+        _cachedGame = DecimaGame.Open(full, tools.TypesJson, tools.ExtensionsJson);
+        _cachedGameDir = full;
+        return _cachedGame;
+    }
+
+    private static bool TryParseObjectId(string text, out ObjectId id)
+    {
+        id = default;
+        var parts = text.Split(':');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out var g) || !int.TryParse(parts[1], out var idx))
+            return false;
+        id = new ObjectId(g, idx);
+        return true;
     }
 
     private static void StopActiveProcess()

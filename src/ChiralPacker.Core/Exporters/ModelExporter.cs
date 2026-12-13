@@ -458,6 +458,91 @@ public static class ModelExporter
         meshNode.SetUInt32Array("f", indices);
     }
 
+    internal static bool TryExtractPreviewPrimitive(
+        TypedObject vaObj,
+        TypedObject iaObj,
+        byte[] streamBytes,
+        ref int streamPos,
+        int startIndex,
+        int endIndex,
+        out float[] positions,
+        out float[]? normals,
+        out uint[] indices)
+    {
+        positions = [];
+        normals = null;
+        indices = [];
+
+        var count = Convert.ToInt32(vaObj["Count"] ?? 0);
+        if (count <= 0) return false;
+        var isStreaming = vaObj["IsStreaming"] is bool vb && vb;
+        var streams = vaObj.GetList("Streams");
+
+        foreach (var sObj in streams.OfType<TypedObject>())
+        {
+            var stride = Convert.ToInt32(sObj["Stride"] ?? 0);
+            ReadOnlySpan<byte> view;
+            if (isStreaming)
+            {
+                streamPos = StreamingPayloadResolver.AlignStreamOffset(streamPos, stride);
+                var size = count * stride;
+                if (streamPos + size > streamBytes.Length) return false;
+                view = streamBytes.AsSpan(streamPos, size);
+                streamPos += size;
+            }
+            else
+            {
+                var inlineData = sObj["Data"] as byte[] ?? [];
+                view = inlineData.AsSpan();
+            }
+
+            foreach (var el in sObj.GetList("Elements").OfType<TypedObject>())
+            {
+                var offset = Convert.ToInt32(el["Offset"] ?? 0) & 0xFF;
+                var comps = Convert.ToInt32(el["SlotsUsed"] ?? 0) & 0xFF;
+                var storage = StreamingPayloadResolver.EnumName(el["StorageType"]);
+                var semantic = StreamingPayloadResolver.EnumName(el["Element"]);
+                if (semantic == "Pos")
+                    positions = ReadFloatComponents(view, count, stride, offset, storage, comps, 3);
+                else if (semantic == "Normal")
+                    normals = ReadFloatComponents(view, count, stride, offset, storage, comps, 3);
+            }
+        }
+
+        var totalCount = Convert.ToInt32(iaObj["Count"] ?? 0);
+        var fmt = StreamingPayloadResolver.EnumName(iaObj["Format"]);
+        if (string.IsNullOrEmpty(fmt)) fmt = "Index16";
+        var iStride = fmt == "Index32" ? 4 : 2;
+        var iStreaming = iaObj["IsStreaming"] is bool ib && ib;
+        ReadOnlySpan<byte> iView;
+        if (iStreaming)
+        {
+            streamPos = StreamingPayloadResolver.AlignStreamOffset(streamPos, iStride);
+            var size = totalCount * iStride;
+            if (streamPos + size > streamBytes.Length) return false;
+            iView = streamBytes.AsSpan(streamPos, size);
+            streamPos += size;
+        }
+        else
+        {
+            var inlineData = iaObj["Data"] as byte[] ?? [];
+            iView = inlineData.AsSpan();
+        }
+
+        var useCount = endIndex > startIndex ? (endIndex - startIndex) : totalCount;
+        if (useCount <= 0 || positions.Length == 0) return false;
+        indices = new uint[useCount];
+        for (var i = 0; i < useCount; i++)
+        {
+            var off = (startIndex + i) * iStride;
+            if (off + iStride > iView.Length) return false;
+            indices[i] = iStride == 4
+                ? BinaryPrimitives.ReadUInt32LittleEndian(iView.Slice(off, 4))
+                : BinaryPrimitives.ReadUInt16LittleEndian(iView.Slice(off, 2));
+        }
+        return true;
+    }
+
     private static float[] ReadFloatComponents(ReadOnlySpan<byte> view, int count, int stride, int offset, string storage, int srcComps, int dstComps)
     {
         var output = new float[count * dstComps];

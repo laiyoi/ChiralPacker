@@ -163,6 +163,60 @@
   }
   .hit-chip:hover { border-color: var(--accent); background: var(--accent-dim); }
   .hint { font-size: 12px; color: var(--muted); }
+  .preview-split { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 900px) { .preview-split { grid-template-columns: 1fr; } }
+  #glCanvas {
+    width: 100%;
+    height: 420px;
+    background: radial-gradient(circle at 50% 35%, #162231 0%, #070b10 100%);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: block;
+    cursor: grab;
+  }
+  #glCanvas:active { cursor: grabbing; }
+  .pv-list {
+    max-height: 220px;
+    overflow: auto;
+    background: #060a0f;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .pv-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 4px;
+    border-bottom: 1px solid rgba(38,52,69,0.45);
+  }
+  .pv-row:last-child { border-bottom: none; }
+  .pv-link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+  .pv-stat {
+    display: inline-block;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 12px;
+    margin: 0 6px 6px 0;
+  }
+  .pv-stat b { color: var(--accent); }
+  pre.pv-json {
+    max-height: 220px;
+    overflow: auto;
+    background: #05080c;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #cbd5e1;
+    margin: 4px 0 0;
+  }
 </style>
 </head>
 <body>
@@ -203,6 +257,7 @@
     <button class="tab" data-tab="find">Find 搜索实体</button>
     <button class="tab" data-tab="find-audio">Find Audio 音频反查</button>
     <button class="tab" data-tab="parts">Parts 部件速查</button>
+    <button class="tab" data-tab="preview">👁️ Preview 实体/3D 预览</button>
     <button class="tab" data-tab="crawl">Crawl 依赖预览</button>
     <button class="tab" data-tab="dump">Dump 原始对象</button>
     <button class="tab" data-tab="doctor">Doctor / Setup</button>
@@ -369,6 +424,51 @@
     <div id="partHitsWrap" style="display:none;">
       <div class="section-title">识别到的 ModelPartResource（点击直接填入 Pack --root 单独打包该部件）</div>
       <div class="hits" id="partHits"></div>
+    </div>
+  </div>
+
+  <!-- PREVIEW (Entity Inspector + 3D WebGL ArtData Viewer) -->
+  <div class="card pane" id="pane-preview">
+    <h2>👁️ Preview — 实时预览 Entity 组件内容 &amp; ArtData 3D 模型</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;">
+      <label class="field" style="flex:1;min-width:220px;">
+        <span class="lbl">目标坐标（支持 Entity / ArtPartsData / SkinnedModel / ModelPart / Mesh）</span>
+        <input id="pv_id" type="text" placeholder="例如 499:478、499:41276、11761:1109、31126:11309" />
+      </label>
+      <button class="btn primary" id="btnPreviewLoad" onclick="loadPreview()">🔍 加载预览 + 3D 模型</button>
+      <button class="btn" id="btnPreviewToPack" onclick="sendPreviewToPack()" disabled>📦 填入 Pack --root</button>
+      <span id="pv_status" class="hint"></span>
+    </div>
+
+    <div class="preview-split">
+      <!-- Left: 3D Viewer -->
+      <div>
+        <canvas id="glCanvas" width="760" height="420"></canvas>
+        <div class="actions" style="margin-top:8px;">
+          <button class="btn" onclick="glResetView()">重置视角</button>
+          <label class="chk"><input type="checkbox" id="gl_wire" onchange="glRender()" /> 线框</label>
+          <label class="chk"><input type="checkbox" id="gl_colorParts" checked onchange="glRender()" /> 部件分色</label>
+          <label class="chk"><input type="checkbox" id="gl_hideDefaultHidden" onchange="glRender()" /> 隐藏默认隐藏件</label>
+          <span id="gl_stats" class="hint" style="margin-left:auto;">左键旋转 · 右键/Shift拖动平移 · 滚轮缩放</span>
+        </div>
+        <div class="section-title" style="margin-top:8px;">3D 网格部件开关</div>
+        <div class="pv-list" id="pv_meshList" style="max-height:150px;">尚未加载 3D 模型</div>
+      </div>
+
+      <!-- Right: Entity Inspector -->
+      <div>
+        <div id="pv_summary"></div>
+        <div class="section-title">组件清单 (<span id="pv_compCount">0</span>)</div>
+        <div class="pv-list" id="pv_compList">输入坐标并点击「加载预览」</div>
+
+        <div class="section-title" style="margin-top:10px;">关联 ModelPart (<span id="pv_partCount">0</span>)</div>
+        <div class="pv-list" id="pv_partList">—</div>
+
+        <details style="margin-top:10px;">
+          <summary style="cursor:pointer;color:var(--accent);font-size:12px;">展开查看原始对象 JSON</summary>
+          <pre class="pv-json" id="pv_rawJson">—</pre>
+        </details>
+      </div>
     </div>
   </div>
 
@@ -664,6 +764,9 @@ function renderPartHits() {
   let count = 0;
   for (const [id, label] of partHitMap.entries()) {
     if (++count > 80) break;
+    const grp = document.createElement('span');
+    grp.style.display = 'inline-flex';
+    grp.style.gap = '2px';
     const b = document.createElement('button');
     b.className = 'hit-chip';
     b.style.borderColor = '#38bdf8';
@@ -677,7 +780,15 @@ function renderPartHits() {
       switchTab('pack');
       updatePreview();
     };
-    pb.appendChild(b);
+    const pv = document.createElement('button');
+    pv.className = 'hit-chip';
+    pv.style.borderColor = '#38bdf8';
+    pv.textContent = '👁';
+    pv.title = '预览此部件 3D 模型';
+    pv.onclick = () => openPreview(id);
+    grp.appendChild(b);
+    grp.appendChild(pv);
+    pb.appendChild(grp);
   }
 }
 
@@ -686,6 +797,9 @@ function renderAudioHits() {
   ew.style.display = audioEntityIds.size ? 'block' : 'none';
   eb.innerHTML = '';
   for (const id of [...audioEntityIds].slice(0, 60)) {
+    const grp = document.createElement('span');
+    grp.style.display = 'inline-flex';
+    grp.style.gap = '2px';
     const b = document.createElement('button');
     b.className = 'hit-chip';
     b.style.borderColor = '#22c55e';
@@ -700,7 +814,15 @@ function renderAudioHits() {
       switchTab('pack');
       updatePreview();
     };
-    eb.appendChild(b);
+    const pv = document.createElement('button');
+    pv.className = 'hit-chip';
+    pv.style.borderColor = '#22c55e';
+    pv.textContent = '👁';
+    pv.title = '预览此 Entity 内容与 3D 模型';
+    pv.onclick = () => openPreview(id);
+    grp.appendChild(b);
+    grp.appendChild(pv);
+    eb.appendChild(grp);
   }
 
   const gw = $('audioGraphHitsWrap'), gb = $('audioGraphHits');
@@ -729,6 +851,9 @@ function renderFindHits() {
   wrap.style.display = 'block';
   box.innerHTML = '';
   for (const id of [...foundIds].slice(0, 60)) {
+    const grp = document.createElement('span');
+    grp.style.display = 'inline-flex';
+    grp.style.gap = '2px';
     const b = document.createElement('button');
     b.className = 'hit-chip';
     b.textContent = id;
@@ -741,7 +866,14 @@ function renderFindHits() {
       switchTab('pack');
       updatePreview();
     };
-    box.appendChild(b);
+    const pv = document.createElement('button');
+    pv.className = 'hit-chip';
+    pv.textContent = '👁';
+    pv.title = '预览实体与 3D 模型';
+    pv.onclick = () => openPreview(id);
+    grp.appendChild(b);
+    grp.appendChild(pv);
+    box.appendChild(grp);
   }
 }
 
@@ -892,6 +1024,277 @@ function setStaticMode() {
 }
 
 init();
+
+// ================= Entity Inspector & Zero-Dependency WebGL 3D Viewer =================
+let gl = null, glProg = null, glMeshes = [], glBounds = { center: [0,0,0], radius: 1 };
+let cam = { yaw: 0.65, pitch: 0.35, dist: 3.0, pan: [0,0,0] };
+let dragMode = null, lastMouse = [0,0];
+
+function openPreview(id) {
+  $('pv_id').value = id;
+  switchTab('preview');
+  loadPreview();
+}
+
+function sendPreviewToPack() {
+  const id = $('pv_id').value.trim();
+  if (!id) return;
+  $('p_roots').value = id;
+  $('p_profileSelect').value = '';
+  switchTab('pack');
+  updatePreview();
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+function initWebGL() {
+  if (gl) return true;
+  const canvas = $('glCanvas');
+  gl = canvas.getContext('webgl2', { antialias: true }) || canvas.getContext('webgl', { antialias: true });
+  if (!gl) return false;
+  if (gl instanceof WebGLRenderingContext) gl.getExtension('OES_element_index_uint');
+
+  const vsSrc = `
+    attribute vec3 aPos;
+    attribute vec3 aNorm;
+    uniform mat4 uMvp;
+    varying vec3 vNorm;
+    void main() {
+      vNorm = aNorm;
+      gl_Position = uMvp * vec4(aPos, 1.0);
+    }`;
+  const fsSrc = `
+    precision mediump float;
+    varying vec3 vNorm;
+    uniform vec3 uColor;
+    void main() {
+      vec3 n = normalize(vNorm);
+      vec3 l1 = normalize(vec3(0.6, 0.9, 0.7));
+      vec3 l2 = normalize(vec3(-0.7, -0.3, -0.5));
+      float d1 = max(dot(n, l1), 0.0);
+      float d2 = max(dot(n, l2), 0.0) * 0.35;
+      float hemi = 0.22 + 0.12 * n.y;
+      vec3 col = uColor * (hemi + d1 * 0.78 + d2);
+      gl_FragColor = vec4(col, 1.0);
+    }`;
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    return s;
+  };
+  glProg = gl.createProgram();
+  gl.attachShader(glProg, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(glProg, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(glProg);
+  gl.enable(gl.DEPTH_TEST);
+
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('mousedown', e => {
+    dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
+    lastMouse = [e.clientX, e.clientY];
+  });
+  window.addEventListener('mouseup', () => { dragMode = null; });
+  window.addEventListener('mousemove', e => {
+    if (!dragMode) return;
+    const dx = e.clientX - lastMouse[0], dy = e.clientY - lastMouse[1];
+    lastMouse = [e.clientX, e.clientY];
+    if (dragMode === 'orbit') {
+      cam.yaw -= dx * 0.008;
+      cam.pitch = Math.max(-1.52, Math.min(1.52, cam.pitch + dy * 0.008));
+    } else {
+      const s = cam.dist * 0.0018;
+      const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+      cam.pan[0] -= (-dx * sy) * s;
+      cam.pan[1] -= (dx * cy) * s;
+      cam.pan[2] += dy * s;
+    }
+    glRender();
+  });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    cam.dist *= e.deltaY > 0 ? 1.12 : 0.89;
+    cam.dist = Math.max(0.05, Math.min(5000, cam.dist));
+    glRender();
+  }, { passive: false });
+  return true;
+}
+
+function mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++)
+    for (let r = 0; r < 4; r++)
+      o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+  return o;
+}
+function mat4Persp(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,(2*far*near)*nf,0]);
+}
+function mat4LookAt(eye, ctr, up) {
+  const z = [eye[0]-ctr[0], eye[1]-ctr[1], eye[2]-ctr[2]];
+  let l = Math.hypot(...z) || 1; z[0]/=l; z[1]/=l; z[2]/=l;
+  const x = [up[1]*z[2]-up[2]*z[1], up[2]*z[0]-up[0]*z[2], up[0]*z[1]-up[1]*z[0]];
+  l = Math.hypot(...x) || 1; x[0]/=l; x[1]/=l; x[2]/=l;
+  const y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2], z[0]*x[1]-z[1]*x[0]];
+  return new Float32Array([
+    x[0], y[0], z[0], 0,
+    x[1], y[1], z[1], 0,
+    x[2], y[2], z[2], 0,
+    -(x[0]*eye[0]+x[1]*eye[1]+x[2]*eye[2]),
+    -(y[0]*eye[0]+y[1]*eye[1]+y[2]*eye[2]),
+    -(z[0]*eye[0]+z[1]*eye[1]+z[2]*eye[2]),
+    1
+  ]);
+}
+
+function glResetView() {
+  cam.yaw = 0.65;
+  cam.pitch = 0.35;
+  cam.dist = Math.max(0.2, glBounds.radius * 2.5);
+  cam.pan = [0, 0, 0];
+  glRender();
+}
+
+const PART_PALETTE = [
+  [0.55,0.78,0.92], [0.92,0.72,0.48], [0.58,0.85,0.65], [0.85,0.60,0.78],
+  [0.90,0.86,0.52], [0.62,0.70,0.94], [0.90,0.58,0.58], [0.56,0.86,0.84]
+];
+
+function glRender() {
+  if (!gl || !glProg) return;
+  const canvas = $('glCanvas');
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(300, Math.floor(canvas.clientWidth * dpr));
+  const h = Math.max(200, Math.floor(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.04, 0.06, 0.09, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (glMeshes.length === 0) return;
+
+  const ctr = [
+    glBounds.center[0] + cam.pan[0],
+    glBounds.center[1] + cam.pan[1],
+    glBounds.center[2] + cam.pan[2]
+  ];
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  const eye = [ctr[0] + cam.dist * cp * cy, ctr[1] + cam.dist * cp * sy, ctr[2] + cam.dist * sp];
+
+  const proj = mat4Persp(0.85, w / h, Math.max(0.01, glBounds.radius * 0.005), Math.max(100, glBounds.radius * 80));
+  const view = mat4LookAt(eye, ctr, [0, 0, 1]);
+  const mvp = mat4Mul(proj, view);
+
+  gl.useProgram(glProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(glProg, 'uMvp'), false, mvp);
+  const locPos = gl.getAttribLocation(glProg, 'aPos');
+  const locNorm = gl.getAttribLocation(glProg, 'aNorm');
+  const locCol = gl.getUniformLocation(glProg, 'uColor');
+  const wire = $('gl_wire').checked;
+  const colorParts = $('gl_colorParts').checked;
+  const hideDef = $('gl_hideDefaultHidden').checked;
+
+  for (let i = 0; i < glMeshes.length; i++) {
+    const m = glMeshes[i];
+    if (!m.visible || (hideDef && m.hiddenByDefault)) continue;
+    const col = colorParts ? PART_PALETTE[i % PART_PALETTE.length] : [0.76, 0.82, 0.88];
+    gl.uniform3fv(locCol, col);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vboPos);
+    gl.enableVertexAttribArray(locPos);
+    gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vboNorm);
+    gl.enableVertexAttribArray(locNorm);
+    gl.vertexAttribPointer(locNorm, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
+    gl.drawElements(wire ? gl.LINES : gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
+  }
+}
+
+async function loadPreview() {
+  if (!isLiveServer) {
+    $('pv_status').textContent = '需通过 chiralpacker ui 本地服务启用预览';
+    return;
+  }
+  const id = $('pv_id').value.trim();
+  const gd = $('g_gameDir').value.trim();
+  if (!id) { $('pv_status').textContent = '请输入对象坐标（如 499:478）'; return; }
+
+  $('btnPreviewLoad').disabled = true;
+  $('pv_status').textContent = '正在读取实体与 3D 网格…';
+  const qs = `id=${encodeURIComponent(id)}&gameDir=${encodeURIComponent(gd)}`;
+
+  try {
+    const [entResp, meshResp] = await Promise.all([
+      fetch('/api/preview/entity?' + qs),
+      fetch('/api/preview/mesh?' + qs)
+    ]);
+    if (!entResp.ok) throw new Error(await entResp.text());
+    const ent = await entResp.json();
+    const mesh = meshResp.ok ? await meshResp.json() : null;
+
+    // 1. Render Entity metadata
+    $('btnPreviewToPack').disabled = false;
+    $('pv_summary').innerHTML =
+      `<span class="pv-stat">类型: <b>${ent.type_name}</b></span>` +
+      `<span class="pv-stat">组件数: <b>${ent.component_count}</b></span>` +
+      `<span class="pv-stat">部件数: <b>${(ent.model_parts || []).length}</b></span>` +
+      (ent.constant_update ? `<span class="pv-stat">ConstantUpdate: <b>${ent.constant_update}</b></span>` : '') +
+      ((ent.art_parts_data_ids || []).length ? `<span class="pv-stat">ArtPartsData: ${ent.art_parts_data_ids.map(x => `<span class="pv-link" onclick="openPreview('${x}')">${x}</span>`).join(', ')}</span>` : '');
+
+    $('pv_compCount').textContent = (ent.components || []).length;
+    const cl = $('pv_compList');
+    cl.innerHTML = (ent.components || []).length
+      ? ent.components.map(c => `<div class="pv-row"><span>${c.type_name}</span><span class="pv-link" onclick="openPreview('${c.id}')">${c.id}</span></div>`).join('')
+      : '<span class="hint">（无 EntityComponentResources）</span>';
+
+    $('pv_partCount').textContent = (ent.model_parts || []).length;
+    const pl = $('pv_partList');
+    pl.innerHTML = (ent.model_parts || []).length
+      ? ent.model_parts.map(p => `<div class="pv-row"><span>${(p.primary_names || []).slice(0,2).join(', ') || '(unnamed)'}${p.is_hide_by_default ? ' [隐藏]' : ''}</span><span><span class="pv-link" onclick="openPreview('${p.part_id}')">👁 ${p.part_id}</span></span></div>`).join('')
+      : '<span class="hint">（未发现 ModelPartResource）</span>';
+
+    $('pv_rawJson').textContent = ent.raw_json || '';
+
+    // 2. Upload 3D mesh to WebGL
+    if (mesh && initWebGL()) {
+      for (const old of glMeshes) {
+        gl.deleteBuffer(old.vboPos); gl.deleteBuffer(old.vboNorm); gl.deleteBuffer(old.ibo);
+      }
+      glMeshes = [];
+      for (const part of (mesh.parts || [])) {
+        const pos = new Float32Array(b64ToBytes(part.positions_base64).buffer);
+        const norm = new Float32Array(b64ToBytes(part.normals_base64).buffer);
+        const idx = new Uint32Array(b64ToBytes(part.indices_base64).buffer);
+        const vboPos = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vboPos); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+        const vboNorm = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm); gl.bufferData(gl.ARRAY_BUFFER, norm, gl.STATIC_DRAW);
+        const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+        glMeshes.push({ name: part.name, hiddenByDefault: part.hidden_by_default, visible: true, vboPos, vboNorm, ibo, indexCount: idx.length, tris: part.triangle_count });
+      }
+      const bMin = mesh.bounds_min || [0,0,0], bMax = mesh.bounds_max || [1,1,1];
+      glBounds.center = [(bMin[0]+bMax[0])/2, (bMin[1]+bMax[1])/2, (bMin[2]+bMax[2])/2];
+      glBounds.radius = Math.max(0.05, Math.hypot(bMax[0]-bMin[0], bMax[1]-bMin[1], bMax[2]-bMin[2]) / 2);
+      glResetView();
+
+      $('gl_stats').textContent = `${mesh.total_parts} 网格 · ${mesh.total_vertices.toLocaleString()} 顶点 · ${mesh.total_triangles.toLocaleString()} 三角面`;
+      const ml = $('pv_meshList');
+      ml.innerHTML = glMeshes.length
+        ? glMeshes.map((m, i) => `<div class="pv-row"><label class="chk" style="font-size:12px;"><input type="checkbox" checked onchange="glMeshes[${i}].visible=this.checked;glRender();" /> ${m.name}</label><span class="hint">${m.tris} tris</span></div>`).join('')
+        : '<span class="hint">此对象下未找到可渲染的 LOD0 网格</span>';
+    }
+    $('pv_status').textContent = `预览完成 (${ent.type_name})`;
+  } catch (e) {
+    $('pv_status').textContent = '预览失败: ' + e.message;
+  } finally {
+    $('btnPreviewLoad').disabled = false;
+  }
+}
 </script>
 </body>
 </html>
