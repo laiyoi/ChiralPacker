@@ -175,6 +175,72 @@
     cursor: grab;
   }
   #glCanvas:active { cursor: grabbing; }
+  .gl-wrap { position: relative; }
+  .gl-overlay {
+    position: absolute;
+    inset: 0;
+    border-radius: 8px;
+    background: rgba(7, 11, 16, 0.84);
+    backdrop-filter: blur(2px);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 20px;
+    z-index: 5;
+    transition: opacity 0.2s ease;
+  }
+  .gl-overlay.show { display: flex; }
+  .pv-spinner {
+    width: 32px;
+    height: 32px;
+    border: 3px solid rgba(56, 189, 248, 0.22);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: pvSpin 0.8s linear infinite;
+  }
+  @keyframes pvSpin { to { transform: rotate(360deg); } }
+  .pv-prog-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: min(360px, 90%);
+    font-size: 13px;
+    color: var(--text);
+  }
+  .pv-prog-head .pv-pct {
+    font-family: var(--mono);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .pv-bar-track {
+    width: min(360px, 90%);
+    height: 8px;
+    background: #101824;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .pv-bar-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #0284c7, #38bdf8, #7dd3fc);
+    background-size: 200% 100%;
+    border-radius: 999px;
+    transition: width 0.18s ease-out;
+    animation: pvShimmer 1.4s linear infinite;
+  }
+  @keyframes pvShimmer {
+    0% { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+  }
+  .pv-prog-sub {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    text-align: center;
+  }
   .pv-list {
     max-height: 220px;
     overflow: auto;
@@ -443,7 +509,18 @@
     <div class="preview-split">
       <!-- Left: 3D Viewer -->
       <div>
-        <canvas id="glCanvas" width="760" height="420"></canvas>
+        <div class="gl-wrap">
+          <canvas id="glCanvas" width="760" height="420"></canvas>
+          <div class="gl-overlay" id="glOverlay">
+            <div class="pv-spinner" id="pv_spinner"></div>
+            <div class="pv-prog-head">
+              <span id="pv_stageText">正在加载预览…</span>
+              <span class="pv-pct" id="pv_pct">0%</span>
+            </div>
+            <div class="pv-bar-track"><div class="pv-bar-fill" id="pv_barFill"></div></div>
+            <div class="pv-prog-sub" id="pv_subText">准备请求…</div>
+          </div>
+        </div>
         <div class="actions" style="margin-top:8px;">
           <button class="btn" onclick="glResetView()">重置视角</button>
           <label class="chk"><input type="checkbox" id="gl_wire" onchange="glRender()" /> 线框</label>
@@ -1217,6 +1294,45 @@ function glRender() {
   }
 }
 
+let pvAbortCtrl = null;
+let pvTimer = null;
+
+function setPreviewProgress(pct, stageText, subText) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  $('pv_barFill').style.width = clamped + '%';
+  $('pv_pct').textContent = clamped + '%';
+  if (stageText !== undefined) $('pv_stageText').textContent = stageText;
+  if (subText !== undefined) $('pv_subText').textContent = subText;
+  $('pv_status').textContent = `${stageText ?? $('pv_stageText').textContent} (${clamped}%)`;
+}
+
+function fmtBytes(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+
+async function readJsonWithProgress(resp, onProgress) {
+  const total = Number(resp.headers.get('Content-Length') || 0);
+  if (!resp.body || !resp.body.getReader) {
+    return await resp.json();
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onProgress(loaded, total);
+  }
+  const merged = new Uint8Array(loaded);
+  let off = 0;
+  for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+  return JSON.parse(new TextDecoder().decode(merged));
+}
+
 async function loadPreview() {
   if (!isLiveServer) {
     $('pv_status').textContent = '需通过 chiralpacker ui 本地服务启用预览';
@@ -1226,41 +1342,99 @@ async function loadPreview() {
   const gd = $('g_gameDir').value.trim();
   if (!id) { $('pv_status').textContent = '请输入对象坐标（如 499:478）'; return; }
 
+  // Cancel any previous in-flight preview request
+  if (pvAbortCtrl) pvAbortCtrl.abort();
+  if (pvTimer) { clearInterval(pvTimer); pvTimer = null; }
+  const ctrl = new AbortController();
+  pvAbortCtrl = ctrl;
+
+  const t0 = performance.now();
+  let curPct = 5;
+  let entityDone = false;
+  let meshHeaderArrived = false;
+  const elapsedStr = () => ((performance.now() - t0) / 1000).toFixed(1) + 's';
+
   $('btnPreviewLoad').disabled = true;
-  $('pv_status').textContent = '正在读取实体与 3D 网格…';
+  $('btnPreviewLoad').textContent = '⏳ 加载中…';
+  $('pv_spinner').style.display = '';
+  $('glOverlay').classList.add('show');
+  setPreviewProgress(curPct, `正在读取 ${id}…`, '连接本地服务并扫描对象依赖 · 0.0s');
+
+  // Smoothly creep progress while waiting on backend I/O so user sees live feedback
+  pvTimer = setInterval(() => {
+    if (ctrl.signal.aborted) return;
+    const cap = !entityDone ? 35 : (!meshHeaderArrived ? 72 : curPct);
+    if (curPct < cap) {
+      curPct = Math.min(cap, curPct + Math.max(0.4, (cap - curPct) * 0.08));
+      $('pv_barFill').style.width = Math.round(curPct) + '%';
+      $('pv_pct').textContent = Math.round(curPct) + '%';
+    }
+    const baseSub = !entityDone
+      ? `正在读取游戏包对象 ${id}`
+      : (!meshHeaderArrived ? '实体已就绪，正在后台解包 LOD0 网格流…' : null);
+    if (baseSub) $('pv_subText').textContent = `${baseSub} · ${elapsedStr()}`;
+  }, 150);
+
   const qs = `id=${encodeURIComponent(id)}&gameDir=${encodeURIComponent(gd)}`;
 
   try {
-    const [entResp, meshResp] = await Promise.all([
-      fetch('/api/preview/entity?' + qs),
-      fetch('/api/preview/mesh?' + qs)
-    ]);
-    if (!entResp.ok) throw new Error(await entResp.text());
-    const ent = await entResp.json();
-    const mesh = meshResp.ok ? await meshResp.json() : null;
+    const entPromise = fetch('/api/preview/entity?' + qs, { signal: ctrl.signal }).then(async r => {
+      if (!r.ok) throw new Error(await r.text());
+      const ent = await r.json();
+      if (ctrl.signal.aborted) return ent;
+      entityDone = true;
 
-    // 1. Render Entity metadata
-    $('btnPreviewToPack').disabled = false;
-    $('pv_summary').innerHTML =
-      `<span class="pv-stat">类型: <b>${ent.type_name}</b></span>` +
-      `<span class="pv-stat">组件数: <b>${ent.component_count}</b></span>` +
-      `<span class="pv-stat">部件数: <b>${(ent.model_parts || []).length}</b></span>` +
-      (ent.constant_update ? `<span class="pv-stat">ConstantUpdate: <b>${ent.constant_update}</b></span>` : '') +
-      ((ent.art_parts_data_ids || []).length ? `<span class="pv-stat">ArtPartsData: ${ent.art_parts_data_ids.map(x => `<span class="pv-link" onclick="openPreview('${x}')">${x}</span>`).join(', ')}</span>` : '');
+      // 1. Render Entity metadata immediately without waiting for 3D mesh
+      $('btnPreviewToPack').disabled = false;
+      $('pv_summary').innerHTML =
+        `<span class="pv-stat">类型: <b>${ent.type_name}</b></span>` +
+        `<span class="pv-stat">组件数: <b>${ent.component_count}</b></span>` +
+        `<span class="pv-stat">部件数: <b>${(ent.model_parts || []).length}</b></span>` +
+        (ent.constant_update ? `<span class="pv-stat">ConstantUpdate: <b>${ent.constant_update}</b></span>` : '') +
+        ((ent.art_parts_data_ids || []).length ? `<span class="pv-stat">ArtPartsData: ${ent.art_parts_data_ids.map(x => `<span class="pv-link" onclick="openPreview('${x}')">${x}</span>`).join(', ')}</span>` : '');
 
-    $('pv_compCount').textContent = (ent.components || []).length;
-    const cl = $('pv_compList');
-    cl.innerHTML = (ent.components || []).length
-      ? ent.components.map(c => `<div class="pv-row"><span>${c.type_name}</span><span class="pv-link" onclick="openPreview('${c.id}')">${c.id}</span></div>`).join('')
-      : '<span class="hint">（无 EntityComponentResources）</span>';
+      $('pv_compCount').textContent = (ent.components || []).length;
+      const cl = $('pv_compList');
+      cl.innerHTML = (ent.components || []).length
+        ? ent.components.map(c => `<div class="pv-row"><span>${c.type_name}</span><span class="pv-link" onclick="openPreview('${c.id}')">${c.id}</span></div>`).join('')
+        : '<span class="hint">（无 EntityComponentResources）</span>';
 
-    $('pv_partCount').textContent = (ent.model_parts || []).length;
-    const pl = $('pv_partList');
-    pl.innerHTML = (ent.model_parts || []).length
-      ? ent.model_parts.map(p => `<div class="pv-row"><span>${(p.primary_names || []).slice(0,2).join(', ') || '(unnamed)'}${p.is_hide_by_default ? ' [隐藏]' : ''}</span><span><span class="pv-link" onclick="openPreview('${p.part_id}')">👁 ${p.part_id}</span></span></div>`).join('')
-      : '<span class="hint">（未发现 ModelPartResource）</span>';
+      $('pv_partCount').textContent = (ent.model_parts || []).length;
+      const pl = $('pv_partList');
+      pl.innerHTML = (ent.model_parts || []).length
+        ? ent.model_parts.map(p => `<div class="pv-row"><span>${(p.primary_names || []).slice(0,2).join(', ') || '(unnamed)'}${p.is_hide_by_default ? ' [隐藏]' : ''}</span><span><span class="pv-link" onclick="openPreview('${p.part_id}')">👁 ${p.part_id}</span></span></div>`).join('')
+        : '<span class="hint">（未发现 ModelPartResource）</span>';
 
-    $('pv_rawJson').textContent = ent.raw_json || '';
+      $('pv_rawJson').textContent = ent.raw_json || '';
+
+      if (!meshHeaderArrived) {
+        curPct = Math.max(curPct, 40);
+        setPreviewProgress(curPct, '实体结构已加载，正在解析 3D 模型…', `${ent.type_name} · ${(ent.model_parts || []).length} 个部件 · ${elapsedStr()}`);
+      }
+      return ent;
+    });
+
+    const meshPromise = fetch('/api/preview/mesh?' + qs, { signal: ctrl.signal }).then(async r => {
+      if (!r.ok) return null;
+      meshHeaderArrived = true;
+      if (!ctrl.signal.aborted) {
+        curPct = Math.max(curPct, 45);
+        setPreviewProgress(curPct, '正在传输 3D 网格数据…', `开始接收网格缓冲 · ${elapsedStr()}`);
+      }
+      return await readJsonWithProgress(r, (loaded, total) => {
+        if (ctrl.signal.aborted) return;
+        if (total > 0) {
+          curPct = 45 + (loaded / total) * 37; // 45% -> 82%
+          setPreviewProgress(curPct, '正在传输 3D 网格数据…', `${fmtBytes(loaded)} / ${fmtBytes(total)} · ${elapsedStr()}`);
+        } else {
+          curPct = Math.min(80, Math.max(curPct, 55));
+          setPreviewProgress(curPct, '正在传输 3D 网格数据…', `已接收 ${fmtBytes(loaded)} · ${elapsedStr()}`);
+        }
+      });
+    });
+
+    const [ent, mesh] = await Promise.all([entPromise, meshPromise]);
+    if (ctrl.signal.aborted) return;
 
     // 2. Upload 3D mesh to WebGL
     if (mesh && initWebGL()) {
@@ -1268,7 +1442,13 @@ async function loadPreview() {
         gl.deleteBuffer(old.vboPos); gl.deleteBuffer(old.vboNorm); gl.deleteBuffer(old.ibo);
       }
       glMeshes = [];
-      for (const part of (mesh.parts || [])) {
+      const parts = mesh.parts || [];
+      for (let idxP = 0; idxP < parts.length; idxP++) {
+        const part = parts[idxP];
+        if (parts.length > 0 && (idxP === 0 || idxP === parts.length - 1 || idxP % 4 === 0)) {
+          curPct = 82 + ((idxP + 1) / parts.length) * 16; // 82% -> 98%
+          setPreviewProgress(curPct, '正在上传 WebGL 缓冲…', `网格 ${idxP + 1} / ${parts.length} · ${elapsedStr()}`);
+        }
         const pos = new Float32Array(b64ToBytes(part.positions_base64).buffer);
         const norm = new Float32Array(b64ToBytes(part.normals_base64).buffer);
         const idx = new Uint32Array(b64ToBytes(part.indices_base64).buffer);
@@ -1288,11 +1468,23 @@ async function loadPreview() {
         ? glMeshes.map((m, i) => `<div class="pv-row"><label class="chk" style="font-size:12px;"><input type="checkbox" checked onchange="glMeshes[${i}].visible=this.checked;glRender();" /> ${m.name}</label><span class="hint">${m.tris} tris</span></div>`).join('')
         : '<span class="hint">此对象下未找到可渲染的 LOD0 网格</span>';
     }
-    $('pv_status').textContent = `预览完成 (${ent.type_name})`;
+
+    setPreviewProgress(100, '加载完成', `${ent.type_name} · ${glMeshes.length} 个网格 · 耗时 ${elapsedStr()}`);
+    $('pv_status').textContent = `预览完成 (${ent.type_name} · ${elapsedStr()})`;
+    setTimeout(() => {
+      if (pvAbortCtrl === ctrl) $('glOverlay').classList.remove('show');
+    }, 240);
   } catch (e) {
+    if (e.name === 'AbortError') return;
+    $('pv_spinner').style.display = 'none';
+    setPreviewProgress(0, '加载失败', e.message);
     $('pv_status').textContent = '预览失败: ' + e.message;
   } finally {
-    $('btnPreviewLoad').disabled = false;
+    if (pvAbortCtrl === ctrl) {
+      if (pvTimer) { clearInterval(pvTimer); pvTimer = null; }
+      $('btnPreviewLoad').disabled = false;
+      $('btnPreviewLoad').textContent = '🔍 加载预览 + 3D 模型';
+    }
   }
 }
 </script>
