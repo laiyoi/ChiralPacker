@@ -27,35 +27,52 @@ public sealed record ResolvedTools(
 /// </summary>
 public static class ToolLocator
 {
-    public static string ResolveToolsRoot(string? explicitToolsDir = null)
+    public static IReadOnlyList<string> ResolveToolRoots(string? explicitToolsDir = null)
     {
+        var roots = new List<string>();
+        void Add(string? p)
+        {
+            if (string.IsNullOrWhiteSpace(p)) return;
+            var full = Path.GetFullPath(p);
+            if (!roots.Contains(full, StringComparer.OrdinalIgnoreCase))
+                roots.Add(full);
+        }
+
         if (!string.IsNullOrWhiteSpace(explicitToolsDir))
-            return Path.GetFullPath(explicitToolsDir);
+            Add(explicitToolsDir);
 
         var envTools = Environment.GetEnvironmentVariable("CHIRALPACKER_TOOLS_DIR");
         if (!string.IsNullOrWhiteSpace(envTools))
-            return Path.GetFullPath(envTools);
+            Add(envTools);
 
         var baseTools = Path.Combine(AppContext.BaseDirectory, "tools");
         if (Directory.Exists(baseTools))
-            return baseTools;
+            Add(baseTools);
 
-        // When running from repo bin/Debug|Release/net10.0, check workspace-level tools/ as well.
+        // When running from repo bin/Debug|Release/net10.0, also include workspace-level tools/
+        // (even if bin/.../tools already exists with copied wwiser_cli.py).
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         for (var i = 0; i < 6 && dir is not null; i++, dir = dir.Parent)
         {
             var candidate = Path.Combine(dir.FullName, "tools");
             if (Directory.Exists(candidate))
-                return candidate;
+                Add(candidate);
         }
 
-        return baseTools;
+        if (roots.Count == 0)
+            Add(baseTools);
+
+        return roots;
     }
+
+    public static string ResolveToolsRoot(string? explicitToolsDir = null)
+        => ResolveToolRoots(explicitToolsDir)[0];
 
     public static ResolvedTools Resolve(ToolOverrides? overrides = null)
     {
         overrides ??= new ToolOverrides();
-        var toolsRoot = ResolveToolsRoot(overrides.ToolsDir);
+        var toolRoots = ResolveToolRoots(overrides.ToolsDir);
+        var toolsRoot = toolRoots[0];
 
         var typesJson = FindFirstFile(
             Path.Combine(AppContext.BaseDirectory, "Data", "types.json"),
@@ -66,37 +83,38 @@ public static class ToolLocator
             Path.Combine(Environment.CurrentDirectory, "Data", "extensions.json"));
 
         var vgmstream = FirstExisting(
-            overrides.VgmstreamPath,
-            Environment.GetEnvironmentVariable("CHIRALPACKER_VGMSTREAM"),
-            FindRecursive(Path.Combine(toolsRoot, "vgmstream"), "vgmstream-cli.exe"),
-            FindInPath("vgmstream-cli.exe"));
+            new[] { overrides.VgmstreamPath, Environment.GetEnvironmentVariable("CHIRALPACKER_VGMSTREAM") }
+                .Concat(toolRoots.Select(r => FindRecursive(Path.Combine(r, "vgmstream"), "vgmstream-cli.exe")))
+                .Append(FindInPath("vgmstream-cli.exe"))
+                .ToArray());
 
         var wwiserPyz = FirstExisting(
-            overrides.WwiserPyzPath,
-            Environment.GetEnvironmentVariable("CHIRALPACKER_WWISER"),
-            Path.Combine(toolsRoot, "wwiser", "wwiser.pyz"));
+            new[] { overrides.WwiserPyzPath, Environment.GetEnvironmentVariable("CHIRALPACKER_WWISER") }
+                .Concat(toolRoots.Select(r => Path.Combine(r, "wwiser", "wwiser.pyz")))
+                .ToArray());
 
         var wwiserCli = FirstExisting(
-            overrides.WwiserCliScriptPath,
-            Path.Combine(toolsRoot, "wwiser", "wwiser_cli.py"),
-            Path.Combine(AppContext.BaseDirectory, "tools", "wwiser", "wwiser_cli.py"));
+            new[] { overrides.WwiserCliScriptPath }
+                .Concat(toolRoots.Select(r => Path.Combine(r, "wwiser", "wwiser_cli.py")))
+                .Append(Path.Combine(AppContext.BaseDirectory, "tools", "wwiser", "wwiser_cli.py"))
+                .ToArray());
 
         var wwnamesDb = FirstExisting(
-            overrides.WwnamesDbPath,
-            Environment.GetEnvironmentVariable("CHIRALPACKER_WWNAMES_DB"),
-            wwiserPyz is not null ? Path.Combine(Path.GetDirectoryName(wwiserPyz)!, "wwnames.db3") : null,
-            Path.Combine(toolsRoot, "wwiser", "wwnames.db3"));
+            new[] { overrides.WwnamesDbPath, Environment.GetEnvironmentVariable("CHIRALPACKER_WWNAMES_DB"),
+                    wwiserPyz is not null ? Path.Combine(Path.GetDirectoryName(wwiserPyz)!, "wwnames.db3") : null }
+                .Concat(toolRoots.Select(r => Path.Combine(r, "wwiser", "wwnames.db3")))
+                .ToArray());
 
         var pythonExe = FirstExisting(
-            overrides.PythonExePath,
-            Environment.GetEnvironmentVariable("CHIRALPACKER_PYTHON"),
-            Path.Combine(toolsRoot, "python", "python.exe"),
-            FindInPath("python.exe"));
+            new[] { overrides.PythonExePath, Environment.GetEnvironmentVariable("CHIRALPACKER_PYTHON") }
+                .Concat(toolRoots.Select(r => Path.Combine(r, "python", "python.exe")))
+                .Append(FindInPath("python.exe"))
+                .ToArray());
 
         var edgeDir = FirstExistingDir(
-            overrides.EdgeAnimDir,
-            Environment.GetEnvironmentVariable("CHIRALPACKER_EDGEANIM_DIR"),
-            Path.Combine(toolsRoot, "edgeanim"));
+            new[] { overrides.EdgeAnimDir, Environment.GetEnvironmentVariable("CHIRALPACKER_EDGEANIM_DIR") }
+                .Concat(toolRoots.Select(r => Path.Combine(r, "edgeanim")))
+                .ToArray());
 
         var edgeDecomp = edgeDir is not null ? FindFirstFile(Path.Combine(edgeDir, "edgeanimdecompiler64.exe")) : null;
         var edgeToSmd = edgeDir is not null ? FindFirstFile(Path.Combine(edgeDir, "Edgetosmd_i.exe")) : null;
