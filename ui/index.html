@@ -3,183 +3,376 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ChiralPacker — DS2 资产打包台</title>
+<title>ChiralPacker Studio — DS2 资产工作台</title>
 <style>
   :root {
-    --bg: #0b0f14;
-    --panel: #131a23;
-    --panel2: #19222e;
-    --border: #263445;
-    --text: #e4edf7;
-    --muted: #8aa0b8;
+    --bg: #090d13;
+    --panel: #101620;
+    --panel2: #161f2d;
+    --panel3: #1c2838;
+    --border: #243244;
+    --border-hi: #344a63;
+    --text: #e6eef8;
+    --muted: #869bb5;
     --accent: #38bdf8;
-    --accent-dim: #0c4a6e;
+    --accent-dim: rgba(56, 189, 248, 0.14);
+    --ok: #22c55e;
     --warn: #f59e0b;
     --danger: #ef4444;
-    --ok: #22c55e;
     --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
-  body {
+  html, body {
     margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
     background: var(--bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-    font-size: 14px;
-    line-height: 1.45;
+    font-size: 13px;
+    line-height: 1.4;
   }
-  header {
+
+  /* ===== App Shell ===== */
+  .app {
+    display: grid;
+    grid-template-rows: 48px 1fr;
+    width: 100vw;
+    height: 100vh;
+  }
+  .topbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 12px 20px;
+    padding: 0 14px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
     gap: 12px;
-    flex-wrap: wrap;
+    z-index: 20;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .brand h1 { margin: 0; font-size: 17px; letter-spacing: 0.5px; color: var(--accent); }
-  .badge {
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--accent);
+    letter-spacing: 0.4px;
+    white-space: nowrap;
+  }
+  .brand small {
+    font-weight: 400;
     font-size: 11px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
     color: var(--muted);
-  }
-  .badge.live { border-color: var(--ok); color: var(--ok); background: rgba(34,197,94,0.1); }
-  .badge.static { border-color: var(--warn); color: var(--warn); background: rgba(245,158,11,0.1); }
-  .container { max-width: 1120px; margin: 16px auto; padding: 0 16px 28px; display: grid; gap: 14px; }
-  .card {
-    background: var(--panel);
+    background: var(--panel2);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 14px 16px;
+    padding: 1px 6px;
+    border-radius: 4px;
   }
-  .card h2 { margin: 0 0 10px; font-size: 14px; color: var(--accent); font-weight: 600; }
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px 14px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 14px; }
-  label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-  label.field span.lbl { display: flex; justify-content: space-between; align-items: center; }
-  label.field code { color: var(--accent); font-family: var(--mono); font-size: 11px; }
+  .nav-tabs {
+    display: flex;
+    gap: 4px;
+    background: var(--bg);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .nav-tab {
+    background: transparent;
+    color: var(--muted);
+    border: none;
+    border-radius: 6px;
+    padding: 5px 12px;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .nav-tab:hover { color: var(--text); background: var(--panel2); }
+  .nav-tab.active { background: #0c4a6e; color: #fff; }
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pill:hover { border-color: var(--accent); }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    display: inline-block;
+  }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--danger); }
+
+  /* ===== 3-Pane Workspace ===== */
+  .workspace {
+    display: grid;
+    grid-template-columns: 360px minmax(0, 1fr) 360px;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  @media (max-width: 1200px) {
+    .workspace { grid-template-columns: 310px minmax(0, 1fr) 310px; }
+  }
+  @media (max-width: 920px) {
+    .workspace { grid-template-columns: 1fr; overflow: auto; }
+  }
+
+  .sidebar-left, .sidebar-right {
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    min-height: 0;
+    overflow: hidden;
+  }
+  .sidebar-left { border-right: 1px solid var(--border); }
+  .sidebar-right { border-left: 1px solid var(--border); }
+  .center-stage {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  /* ===== Common Controls ===== */
+  .pane-header {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .sub-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+  .sub-tabs.cols-3 { grid-template-columns: repeat(3, 1fr); }
+  .sub-tab {
+    background: var(--panel2);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 4px;
+    font-size: 12px;
+    cursor: pointer;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .sub-tab:hover { color: var(--text); border-color: var(--border-hi); }
+  .sub-tab.active { background: var(--accent-dim); color: #fff; border-color: var(--accent); font-weight: 600; }
+
   input[type="text"], input[type="number"], select {
     background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 7px 9px;
-    font-size: 13px;
+    padding: 6px 8px;
+    font-size: 12.5px;
     font-family: var(--mono);
     width: 100%;
+    min-width: 0;
   }
   input:focus, select:focus { outline: none; border-color: var(--accent); }
-  .checks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--panel3); }
+  .btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  .btn.primary:hover:not(:disabled) { background: #0369a1; }
+  .btn.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
+  .btn.sm { padding: 3px 7px; font-size: 11.5px; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .chk {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     cursor: pointer;
-    font-size: 13px;
+    font-size: 12px;
     color: var(--text);
     user-select: none;
   }
-  .chk input { accent-color: var(--accent); width: 15px; height: 15px; }
-  .chk small { color: var(--muted); font-size: 11px; }
-  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-  .tab {
-    background: var(--panel2);
-    color: var(--muted);
+  .chk input { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; }
+  .muted { color: var(--muted); font-size: 11.5px; }
+  .mono { font-family: var(--mono); }
+
+  /* ===== Left Sidebar Results ===== */
+  .search-opts { font-size: 11.5px; color: var(--muted); }
+  .search-opts summary { cursor: pointer; user-select: none; color: var(--muted); }
+  .search-opts-body {
+    margin-top: 6px;
+    display: grid;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 14px;
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 500;
-  }
-  .tab.active { background: var(--accent-dim); color: #fff; border-color: var(--accent); }
-  .pane { display: none; }
-  .pane.active { display: grid; gap: 12px; }
-  .section-title {
-    font-size: 12px;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 4px;
-    margin: 4px 0 6px;
-  }
-  .cmd-box {
-    background: #06090d;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    font-family: var(--mono);
-    font-size: 12.5px;
-    color: #a5f3fc;
-    word-break: break-all;
-    white-space: pre-wrap;
-  }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
-  button.btn {
-    border: 1px solid var(--border);
-    background: var(--panel2);
-    color: var(--text);
-    padding: 7px 14px;
-    border-radius: 7px;
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 500;
-  }
-  button.btn:hover { border-color: var(--accent); }
-  button.btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
-  button.btn.primary:hover { background: #0369a1; }
-  button.btn.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
-  button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  #console {
-    background: #05080c;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    font-family: var(--mono);
-    font-size: 12px;
-    height: 290px;
-    overflow: auto;
-    white-space: pre-wrap;
-    color: #cbd5e1;
-  }
-  .log-err { color: #f87171; }
-  .log-sys { color: #38bdf8; }
-  .log-ok  { color: #4ade80; }
-  .hits { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .hit-chip {
-    background: var(--panel2);
-    border: 1px solid var(--accent-dim);
-    color: #bae6fd;
-    font-family: var(--mono);
-    font-size: 12px;
-    padding: 4px 8px;
     border-radius: 6px;
+  }
+  .results-bar {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: #0d131c;
+  }
+  .results-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .res-card {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .res-card:hover { border-color: var(--border-hi); }
+  .res-card.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
+  .res-title {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text);
+    font-weight: 600;
+    word-break: break-all;
     cursor: pointer;
   }
-  .hit-chip:hover { border-color: var(--accent); background: var(--accent-dim); }
-  .hint { font-size: 12px; color: var(--muted); }
-  .preview-split { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; align-items: start; }
-  @media (max-width: 900px) { .preview-split { grid-template-columns: 1fr; } }
+  .res-sub {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    word-break: break-all;
+  }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 4px; }
+  .id-chip {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg);
+    border: 1px solid var(--border-hi);
+    border-radius: 5px;
+    overflow: hidden;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .id-chip.ent { border-color: rgba(34, 197, 94, 0.55); }
+  .id-chip.part { border-color: rgba(56, 189, 248, 0.55); }
+  .id-chip .go {
+    background: transparent;
+    border: none;
+    color: var(--text);
+    padding: 2px 6px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: inherit;
+  }
+  .id-chip.ent .go { color: #86efac; }
+  .id-chip.part .go { color: #7dd3fc; }
+  .id-chip .go:hover { background: var(--accent-dim); }
+  .id-chip .addq {
+    background: rgba(255,255,255,0.04);
+    border: none;
+    border-left: 1px solid var(--border);
+    color: var(--muted);
+    padding: 2px 6px;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  .id-chip .addq:hover { background: #0284c7; color: #fff; }
+  .history-bar {
+    border-top: 1px solid var(--border);
+    padding: 6px 10px;
+    background: #0c1119;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  /* ===== Center Views ===== */
+  .center-view { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
+  .center-view.active { display: flex; }
+
+  .viewer-toolbar {
+    padding: 7px 10px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .gl-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 260px;
+    background: radial-gradient(circle at 50% 35%, #162231 0%, #070b10 100%);
+    overflow: hidden;
+  }
   #glCanvas {
     width: 100%;
-    height: 420px;
-    background: radial-gradient(circle at 50% 35%, #162231 0%, #070b10 100%);
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    height: 100%;
     display: block;
     cursor: grab;
   }
   #glCanvas:active { cursor: grabbing; }
-  .gl-wrap { position: relative; }
+  .gl-hud-bottom {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    background: rgba(9, 13, 19, 0.75);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    pointer-events: none;
+  }
   .gl-overlay {
     position: absolute;
     inset: 0;
-    border-radius: 8px;
     background: rgba(7, 11, 16, 0.84);
     backdrop-filter: blur(2px);
     display: none;
@@ -188,8 +381,7 @@
     justify-content: center;
     gap: 10px;
     padding: 20px;
-    z-index: 5;
-    transition: opacity 0.2s ease;
+    z-index: 10;
   }
   .gl-overlay.show { display: flex; }
   .pv-spinner {
@@ -204,16 +396,10 @@
   .pv-prog-head {
     display: flex;
     justify-content: space-between;
-    align-items: center;
     width: min(360px, 90%);
     font-size: 13px;
-    color: var(--text);
   }
-  .pv-prog-head .pv-pct {
-    font-family: var(--mono);
-    color: var(--accent);
-    font-weight: 600;
-  }
+  .pv-pct { font-family: var(--mono); color: var(--accent); font-weight: 600; }
   .pv-bar-track {
     width: min(360px, 90%);
     height: 8px;
@@ -228,289 +414,366 @@
     background: linear-gradient(90deg, #0284c7, #38bdf8, #7dd3fc);
     background-size: 200% 100%;
     border-radius: 999px;
-    transition: width 0.18s ease-out;
+    transition: width 0.16s ease-out;
     animation: pvShimmer 1.4s linear infinite;
   }
-  @keyframes pvShimmer {
-    0% { background-position: 100% 0; }
-    100% { background-position: -100% 0; }
+  @keyframes pvShimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+  .pv-prog-sub { font-family: var(--mono); font-size: 11.5px; color: var(--muted); text-align: center; }
+
+  .mesh-drawer {
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    max-height: 155px;
+    display: flex;
+    flex-direction: column;
   }
-  .pv-prog-sub {
-    font-family: var(--mono);
+  .mesh-drawer-head {
+    padding: 5px 10px;
     font-size: 11.5px;
     color: var(--muted);
-    text-align: center;
-  }
-  .pv-list {
-    max-height: 220px;
-    overflow: auto;
-    background: #060a0f;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 6px 8px;
-    font-family: var(--mono);
-    font-size: 12px;
-  }
-  .pv-row {
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
-    padding: 3px 4px;
-    border-bottom: 1px solid rgba(38,52,69,0.45);
   }
-  .pv-row:last-child { border-bottom: none; }
-  .pv-link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+  .mesh-drawer-body {
+    overflow-y: auto;
+    padding: 5px 10px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 3px 10px;
+  }
+
+  /* ===== Scrollable Form Views (Pack / Crawl-Dump / Log) ===== */
+  .scroll-view {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card h3 {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .checks { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+  .console-box {
+    background: #05080c;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 9px 11px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: #cbd5e1;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .log-err { color: #f87171; }
+  .log-sys { color: #38bdf8; }
+  .log-ok { color: #4ade80; }
+
+  /* ===== Right Sidebar: Inspector + Pack Queue ===== */
+  .inspector-section {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .inspector-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 10px;
+  }
   .pv-stat {
     display: inline-block;
     background: var(--panel2);
     border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-size: 12px;
-    margin: 0 6px 6px 0;
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 11.5px;
+    margin: 0 5px 5px 0;
   }
   .pv-stat b { color: var(--accent); }
-  pre.pv-json {
-    max-height: 220px;
-    overflow: auto;
-    background: #05080c;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 8px;
+  .pv-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 4px;
+    border-bottom: 1px solid rgba(36, 50, 68, 0.55);
     font-family: var(--mono);
     font-size: 11.5px;
-    color: #cbd5e1;
-    margin: 4px 0 0;
   }
+  .pv-row:last-child { border-bottom: none; }
+  .pv-link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+  pre.pv-json {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .queue-section {
+    border-top: 2px solid var(--border-hi);
+    background: #0d141e;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 250px;
+  }
+  .queue-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-height: 92px;
+    overflow-y: auto;
+  }
+  .q-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--panel2);
+    border: 1px solid var(--accent);
+    color: #bae6fd;
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .q-chip span { cursor: pointer; }
+  .q-chip button {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+  }
+  .q-chip button:hover { color: var(--danger); }
+
+  /* ===== Settings / Doctor Modal ===== */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 12, 0.72);
+    backdrop-filter: blur(2px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: min(700px, 94vw);
+    max-height: 86vh;
+    background: var(--panel);
+    border: 1px solid var(--border-hi);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+  }
+  .modal-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .modal-body {
+    padding: 14px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .doc-row {
+    display: grid;
+    grid-template-columns: 72px 175px 1fr;
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid rgba(36,50,68,0.45);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    align-items: center;
+  }
+  .doc-ok { color: var(--ok); font-weight: 600; }
+  .doc-warn { color: var(--warn); font-weight: 600; }
+  .doc-err { color: var(--danger); font-weight: 600; }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <h1>ChiralPacker</h1>
-    <span class="hint">Death Stranding 2 通用资产打包工具</span>
-  </div>
-  <div style="display:flex;align-items:center;gap:8px;">
-    <span id="modeBadge" class="badge static">检测模式中…</span>
-    <button class="btn" onclick="quickRun(['doctor'])" id="btnQuickDoctor" disabled>检查环境 (doctor)</button>
-  </div>
-</header>
-
-<div class="container">
-  <!-- Global settings -->
-  <div class="card">
-    <h2>全局路径设置（自动记忆）</h2>
-    <div class="grid-3">
-      <label class="field">
-        <span class="lbl">游戏目录 <code>--game-dir</code></span>
-        <input id="g_gameDir" type="text" placeholder="K:\SteamLibrary\steamapps\common\DEATH STRANDING 2 - ON THE BEACH" />
-      </label>
-      <label class="field">
-        <span class="lbl">工具目录（可选） <code>--tools-dir</code></span>
-        <input id="g_toolsDir" type="text" placeholder="留空自动探测（或 CHIRALPACKER_TOOLS_DIR）" />
-      </label>
-      <label class="field">
-        <span class="lbl">音频映射表（可选） <code>--sound-map</code></span>
-        <input id="g_soundMap" type="text" placeholder="自动探测 sound_wem_mapping*.json" />
-      </label>
-    </div>
-  </div>
-
-  <!-- Subcommand tabs -->
-  <div class="tabs">
-    <button class="tab active" data-tab="pack">Pack 打包实体</button>
-    <button class="tab" data-tab="find">Find 搜索实体</button>
-    <button class="tab" data-tab="find-audio">Find Audio 音频反查</button>
-    <button class="tab" data-tab="parts">Parts 部件速查</button>
-    <button class="tab" data-tab="preview">👁️ Preview 实体/3D 预览</button>
-    <button class="tab" data-tab="crawl">Crawl 依赖预览</button>
-    <button class="tab" data-tab="dump">Dump 原始对象</button>
-    <button class="tab" data-tab="doctor">Doctor / Setup</button>
-  </div>
-
-  <!-- PACK -->
-  <div class="card pane active" id="pane-pack">
-    <h2>Pack — 一键打包完整资产包</h2>
-    <div class="grid-3">
-      <label class="field">
-        <span class="lbl">Profile 预设 <code>--profile</code></span>
-        <select id="p_profileSelect">
-          <option value="">（不使用 Profile，手动填 Root）</option>
-        </select>
-      </label>
-      <label class="field">
-        <span class="lbl">手动指定 Root（逗号分隔） <code>--root</code></span>
-        <input id="p_roots" type="text" placeholder="例如 31126:88 或 31126:88,31126:6696" />
-      </label>
-      <label class="field">
-        <span class="lbl">输出包名（可选） <code>--name</code></span>
-        <input id="p_name" type="text" placeholder="留空使用 Profile 名或 Root" />
-      </label>
-      <label class="field">
-        <span class="lbl">输出根目录 <code>--out</code></span>
-        <input id="p_out" type="text" value="out" />
-      </label>
-      <label class="field">
-        <span class="lbl">公共贴图共享目录（默认 &lt;out&gt;/_shared） <code>--shared-dir</code></span>
-        <input id="p_sharedDir" type="text" placeholder="留空自动启用 <out>/_shared" />
-      </label>
-      <label class="field">
-        <span class="lbl">Wwise 缓存目录（可选） <code>--wwiser-cache</code></span>
-        <input id="p_wwiserCache" type="text" placeholder="留空自动使用默认缓存" />
-      </label>
+<div class="app">
+  <!-- ===== Top Bar ===== -->
+  <header class="topbar">
+    <div class="brand">
+      <span>ChiralPacker</span>
+      <small>DS2 Studio</small>
     </div>
 
-    <div class="section-title">模型与贴图</div>
-    <div class="checks">
-      <label class="chk"><input type="checkbox" id="p_allLods" /> 导出全部 LOD <small>--all-lods</small></label>
-      <label class="chk"><input type="checkbox" id="p_noPng" /> 跳过 PNG 解码（仅 DDS） <small>--no-png</small></label>
-      <label class="chk"><input type="checkbox" id="p_noShared" /> 禁用共享公共目录 <small>--no-shared</small></label>
-      <label class="chk"><input type="checkbox" id="p_excludePaint" /> 排除通用血迹/锈迹 <small>--exclude-common-paint</small></label>
-      <label class="chk"><input type="checkbox" id="p_flipNormalY" /> 法线翻转 Y（OpenGL） <small>--flip-normal-y</small></label>
+    <div class="nav-tabs">
+      <button class="nav-tab active" data-view="viewer" onclick="switchCenter('viewer')">👁️ 3D 视口</button>
+      <button class="nav-tab" data-view="pack" onclick="switchCenter('pack')">📦 打包导出</button>
+      <button class="nav-tab" data-view="tools" onclick="switchCenter('tools')">🕸️ 依赖 / Dump</button>
+      <button class="nav-tab" data-view="logs" onclick="switchCenter('logs')">📋 任务日志 <span id="logBadge" class="muted"></span></button>
     </div>
 
-    <div class="section-title">动画与原生逻辑</div>
-    <div class="checks">
-      <label class="chk"><input type="checkbox" id="p_noAnim" /> 跳过动画导出 <small>--no-animations</small></label>
-      <label class="chk"><input type="checkbox" id="p_keepEdge" /> 保留原始 EdgeAnim 文件 <small>--keep-raw-edge</small></label>
-      <label class="chk"><input type="checkbox" id="p_noExe" /> 跳过 DS2.exe 原生分析 <small>--no-exe-analysis</small></label>
+    <div class="topbar-right">
+      <button class="pill" id="mountPill" onclick="openSettings()" title="查看或切换游戏目录（进程内复用单次挂载）">
+        <span class="dot" id="mountDot"></span>
+        <span id="mountText">未挂载游戏</span>
+      </button>
+      <button class="pill" onclick="openSettings(true)" title="环境与外部工具链检查">⚙️ 设置 / Doctor</button>
     </div>
+  </header>
 
-    <div class="section-title">音频 (Wwise / wwiser / vgmstream)</div>
-    <div class="grid-3">
-      <label class="field">
-        <span class="lbl">变体渲染模式 <code>--audio-variants</code></span>
-        <select id="p_audioVariants">
-          <option value="default">default（默认代表性混音）</option>
-          <option value="all">all（导出全部变体）</option>
-          <option value="none">none（仅 WEM/TXTP 不转 WAV）</option>
-        </select>
-      </label>
-      <label class="field">
-        <span class="lbl">随机池采样数 <code>--random-samples</code></span>
-        <input id="p_randomSamples" type="number" min="1" max="32" value="3" />
-      </label>
-      <div class="checks" style="align-self:end;padding-bottom:6px;">
-        <label class="chk"><input type="checkbox" id="p_noAudio" /> 跳过音频 <small>--no-audio</small></label>
-        <label class="chk"><input type="checkbox" id="p_haptics" /> 保留手柄振动轨 <small>--export-haptics</small></label>
-        <label class="chk"><input type="checkbox" id="p_audioLayers" /> 分轨导出 <small>--export-audio-layers</small></label>
+  <!-- ===== 3-Pane Studio Workspace ===== -->
+  <div class="workspace">
+    <!-- LEFT SIDEBAR: Persistent Asset Explorer -->
+    <aside class="sidebar-left">
+      <div class="pane-header">
+        <div class="sub-tabs">
+          <button class="sub-tab active" data-exp="audio" onclick="switchExplorer('audio')">音频反查</button>
+          <button class="sub-tab" data-exp="parts" onclick="switchExplorer('parts')">部件</button>
+          <button class="sub-tab" data-exp="rtti" onclick="switchExplorer('rtti')">RTTI</button>
+          <button class="sub-tab" data-exp="profiles" onclick="switchExplorer('profiles')">预设</button>
+        </div>
+
+        <!-- Audio search form -->
+        <div id="exp-audio" class="exp-form">
+          <div class="row">
+            <input id="q_audio" type="text" placeholder="音频名 / WEM ID (如 zipline)" onkeydown="if(event.key==='Enter')searchAudio()" />
+            <button class="btn primary" id="btnSearchAudio" onclick="searchAudio()">搜</button>
+          </div>
+          <details class="search-opts" style="margin-top:5px;">
+            <summary>高级选项</summary>
+            <div class="search-opts-body">
+              <div class="row">
+                <label class="chk"><input type="checkbox" id="qa_exact" /> 精确</label>
+                <label class="chk"><input type="checkbox" id="qa_noParents" /> 仅同组</label>
+                <label class="chk"><input type="checkbox" id="qa_noOwners" /> 仅查表</label>
+              </div>
+              <div class="row">
+                <span class="muted">跳数</span><input id="qa_hops" type="number" value="8" min="1" max="15" style="width:58px;" />
+                <span class="muted">上限</span><input id="qa_limit" type="number" value="40" min="1" max="200" style="width:64px;" />
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Parts search form -->
+        <div id="exp-parts" class="exp-form" style="display:none;">
+          <div class="row" style="margin-bottom:5px;">
+            <select id="qp_mode" onchange="togglePartMode()">
+              <option value="find-part">按贴图路径反查部件 (find-part)</option>
+              <option value="list-parts">列出实体下全部部件 (list-parts)</option>
+            </select>
+          </div>
+          <div class="row" id="qp_rootRow" style="display:none;margin-bottom:5px;">
+            <input id="qp_roots" type="text" placeholder="实体坐标 (如 31126:64)" onkeydown="if(event.key==='Enter')searchParts()" />
+          </div>
+          <div class="row">
+            <input id="qp_kw" type="text" placeholder="关键词 (如 grss / hood / boot)" onkeydown="if(event.key==='Enter')searchParts()" />
+            <button class="btn primary" id="btnSearchParts" onclick="searchParts()">搜</button>
+          </div>
+          <div class="row" id="qp_groupRow" style="margin-top:5px;">
+            <input id="qp_group" type="text" placeholder="限定组 ID (可选，如 31126，极速)" />
+          </div>
+        </div>
+
+        <!-- RTTI search form -->
+        <div id="exp-rtti" class="exp-form" style="display:none;">
+          <div class="row">
+            <input id="q_rtti" type="text" placeholder="RTTI 类型关键词 (如 BBPod / Odradek)" onkeydown="if(event.key==='Enter')searchRtti()" />
+            <button class="btn primary" id="btnSearchRtti" onclick="searchRtti()">搜</button>
+          </div>
+          <details class="search-opts" style="margin-top:5px;">
+            <summary>高级选项</summary>
+            <div class="search-opts-body">
+              <div class="row">
+                <label class="chk"><input type="checkbox" id="qr_exact" /> 精确</label>
+                <label class="chk"><input type="checkbox" id="qr_parents" /> 含父类</label>
+                <label class="chk"><input type="checkbox" id="qr_noOwners" /> 不反查实体</label>
+              </div>
+              <div class="row">
+                <span class="muted">上限</span><input id="qr_limit" type="number" value="60" min="1" max="500" style="width:70px;" />
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Profiles list -->
+        <div id="exp-profiles" class="exp-form" style="display:none;">
+          <div class="muted">内置抗补丁 Profile（点击自动解析并预览 3D）：</div>
+        </div>
       </div>
-    </div>
-  </div>
 
-  <!-- FIND -->
-  <div class="card pane" id="pane-find">
-    <h2>Find — 按关键词搜索实体 / 组件</h2>
-    <div class="grid-3">
-      <label class="field">
-        <span class="lbl">搜索关键词 <code>&lt;pattern&gt;</code></span>
-        <input id="f_pattern" type="text" placeholder="例如 odradek / bbpod / truck" />
-      </label>
-      <label class="field">
-        <span class="lbl">最大结果数 <code>--limit</code></span>
-        <input id="f_limit" type="number" min="1" max="500" value="50" />
-      </label>
-      <label class="field">
-        <span class="lbl">顺手保存为 Profile（可选） <code>--save-profile</code></span>
-        <input id="f_saveProfile" type="text" placeholder="例如 my_entity" />
-      </label>
-    </div>
-    <div class="checks">
-      <label class="chk"><input type="checkbox" id="f_exact" /> 精确匹配 <small>--exact</small></label>
-      <label class="chk"><input type="checkbox" id="f_parents" /> 展开父类继承 <small>--parents</small></label>
-      <label class="chk"><input type="checkbox" id="f_noOwners" /> 不反查所属 EntityResource <small>--no-owners</small></label>
-    </div>
-    <div id="findHitsWrap" style="display:none;">
-      <div class="section-title">识别到的对象 ID（点击直接填入 Pack --root）</div>
-      <div class="hits" id="findHits"></div>
-    </div>
-  </div>
+      <!-- Result Filter & Status -->
+      <div class="results-bar">
+        <div class="row" style="justify-content:space-between;">
+          <span id="expStatus" class="muted">输入关键词搜索，结果将常驻左侧以便逐个预览</span>
+        </div>
+        <input id="expFilter" type="text" placeholder="在当前结果中实时过滤…" oninput="renderExplorerResults()" />
+      </div>
 
-  <!-- FIND AUDIO -->
-  <div class="card pane" id="pane-find-audio">
-    <h2>Find Audio — 输入音频文件名 / WEM ID 反查坐标与所属实体</h2>
-    <div class="grid-3">
-      <label class="field">
-        <span class="lbl">音频名 / 文件名 / WEM ID <code>&lt;audio&gt;</code></span>
-        <input id="fa_query" type="text" placeholder="如 sd_sfx_odr_sam_mvmt_lp_slow.wav 或 319350554" />
-      </label>
-      <label class="field">
-        <span class="lbl">最大向上追溯跳数 <code>--max-hops</code></span>
-        <input id="fa_maxHops" type="number" min="1" max="15" value="8" />
-      </label>
-      <label class="field">
-        <span class="lbl">最大结果数 <code>--limit</code></span>
-        <input id="fa_limit" type="number" min="1" max="200" value="30" />
-      </label>
-    </div>
-    <div class="checks">
-      <label class="chk"><input type="checkbox" id="fa_exact" /> 精确匹配 <small>--exact</small></label>
-      <label class="chk"><input type="checkbox" id="fa_noParents" /> 仅限同组反查（关闭跨父组） <small>--no-parents</small></label>
-      <label class="chk"><input type="checkbox" id="fa_noOwners" /> 仅查映射表（不打开游戏包反查实体） <small>--no-owners</small></label>
-    </div>
-    <div id="audioEntityHitsWrap" style="display:none;">
-      <div class="section-title">反查到的所属 EntityResource（推荐：点击填入 Pack --root）</div>
-      <div class="hits" id="audioEntityHits"></div>
-    </div>
-    <div id="audioGraphHitsWrap" style="display:none;">
-      <div class="section-title">对应的 GraphProgram 坐标（点击填入 Dump --ids）</div>
-      <div class="hits" id="audioGraphHits"></div>
-    </div>
-  </div>
+      <!-- Scrollable Result Cards -->
+      <div class="results-list" id="expResults">
+        <div class="muted" style="padding:14px;text-align:center;">
+          在上方搜索音频 / 部件 / RTTI，结果卡片将固定在这里。<br/>
+          点击任意坐标即可直接在中间预览 3D 模型、右侧查看组件，无需切页。
+        </div>
+      </div>
 
-  <!-- PARTS (list-parts / find-part) -->
-  <div class="card pane" id="pane-parts">
-    <h2>Parts — 免解包查看实体全部部件 / 按美术贴图路径反查部件</h2>
-    <div class="grid-3">
-      <label class="field">
-        <span class="lbl">查询模式</span>
-        <select id="pt_mode">
-          <option value="list-parts">list-parts — 列出指定实体的全部 ModelPart 及美术名</option>
-          <option value="find-part">find-part — 按 TextureSet 美术路径关键词反查 ModelPart</option>
-        </select>
-      </label>
-      <label class="field" id="pt_rootWrap">
-        <span class="lbl">目标实体/模型 Root <code>--root</code></span>
-        <input id="pt_root" type="text" placeholder="例如 Sam 主实体 31126:64" />
-      </label>
-      <label class="field" id="pt_kwWrap">
-        <span class="lbl">关键词（过滤或搜索） <code>&lt;keyword&gt; / --filter</code></span>
-        <input id="pt_keyword" type="text" placeholder="例如 grss / hood / boot / cap / glass" />
-      </label>
-      <label class="field" id="pt_groupWrap" style="display:none;">
-        <span class="lbl">限定组 ID（可选，极速） <code>--group</code></span>
-        <input id="pt_group" type="text" placeholder="例如 31126（留空扫全游戏）" />
-      </label>
-      <label class="field" id="pt_outWrap">
-        <span class="lbl">导出 JSON（可选） <code>--out</code></span>
-        <input id="pt_out" type="text" placeholder="例如 out/sam_parts.json" />
-      </label>
-    </div>
-    <div id="partHitsWrap" style="display:none;">
-      <div class="section-title">识别到的 ModelPartResource（点击直接填入 Pack --root 单独打包该部件）</div>
-      <div class="hits" id="partHits"></div>
-    </div>
-  </div>
+      <!-- Recent History -->
+      <div class="history-bar">
+        <span class="muted">最近预览：</span>
+        <div class="chip-row" id="historyChips"><span class="muted">—</span></div>
+      </div>
+    </aside>
 
-  <!-- PREVIEW (Entity Inspector + 3D WebGL ArtData Viewer) -->
-  <div class="card pane" id="pane-preview">
-    <h2>👁️ Preview — 实时预览 Entity 组件内容 &amp; ArtData 3D 模型</h2>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;">
-      <label class="field" style="flex:1;min-width:220px;">
-        <span class="lbl">目标坐标（支持 Entity / ArtPartsData / SkinnedModel / ModelPart / Mesh）</span>
-        <input id="pv_id" type="text" placeholder="例如 499:478、499:41276、11761:1109、31126:11309" />
-      </label>
-      <button class="btn primary" id="btnPreviewLoad" onclick="loadPreview()">🔍 加载预览 + 3D 模型</button>
-      <button class="btn" id="btnPreviewToPack" onclick="sendPreviewToPack()" disabled>📦 填入 Pack --root</button>
-      <span id="pv_status" class="hint"></span>
-    </div>
+    <!-- CENTER STAGE -->
+    <main class="center-stage">
+      <!-- VIEW 1: 3D Viewer -->
+      <section class="center-view active" id="view-viewer">
+        <div class="viewer-toolbar">
+          <input id="pv_id" type="text" placeholder="直接输入坐标 (如 499:478、31126:11309)" style="width:210px;" onkeydown="if(event.key==='Enter')loadPreview()" />
+          <button class="btn primary" id="btnPreviewLoad" onclick="loadPreview()">🔍 加载</button>
+          <button class="btn" id="btnPreviewQueue" onclick="addCurrentToQueue()" disabled>+ 加入打包队列</button>
+          <span style="flex:1;"></span>
+          <button class="btn sm" onclick="glResetView()">重置视角</button>
+          <label class="chk"><input type="checkbox" id="gl_wire" onchange="glRender()" /> 线框</label>
+          <label class="chk"><input type="checkbox" id="gl_colorParts" checked onchange="glRender()" /> 分色</label>
+          <label class="chk"><input type="checkbox" id="gl_hideDefaultHidden" onchange="glRender()" /> 隐藏默认件</label>
+        </div>
 
-    <div class="preview-split">
-      <!-- Left: 3D Viewer -->
-      <div>
         <div class="gl-wrap">
-          <canvas id="glCanvas" width="760" height="420"></canvas>
+          <canvas id="glCanvas"></canvas>
+          <div class="gl-hud-bottom" id="gl_stats">左键旋转 · 右键/Shift 平移 · 滚轮缩放</div>
           <div class="gl-overlay" id="glOverlay">
             <div class="pv-spinner" id="pv_spinner"></div>
             <div class="pv-prog-head">
@@ -521,606 +784,683 @@
             <div class="pv-prog-sub" id="pv_subText">准备请求…</div>
           </div>
         </div>
-        <div class="actions" style="margin-top:8px;">
-          <button class="btn" onclick="glResetView()">重置视角</button>
-          <label class="chk"><input type="checkbox" id="gl_wire" onchange="glRender()" /> 线框</label>
-          <label class="chk"><input type="checkbox" id="gl_colorParts" checked onchange="glRender()" /> 部件分色</label>
-          <label class="chk"><input type="checkbox" id="gl_hideDefaultHidden" onchange="glRender()" /> 隐藏默认隐藏件</label>
-          <span id="gl_stats" class="hint" style="margin-left:auto;">左键旋转 · 右键/Shift拖动平移 · 滚轮缩放</span>
+
+        <div class="mesh-drawer">
+          <div class="mesh-drawer-head">
+            <span>3D 网格部件开关 (<span id="pv_meshCount">0</span>)</span>
+            <span id="pv_status" class="muted">就绪</span>
+          </div>
+          <div class="mesh-drawer-body" id="pv_meshList">
+            <span class="muted">点击左侧任意搜索结果，或在上方输入坐标加载 3D 模型</span>
+          </div>
         </div>
-        <div class="section-title" style="margin-top:8px;">3D 网格部件开关</div>
-        <div class="pv-list" id="pv_meshList" style="max-height:150px;">尚未加载 3D 模型</div>
+      </section>
+
+      <!-- VIEW 2: Pack -->
+      <section class="center-view" id="view-pack">
+        <div class="scroll-view">
+          <div class="card">
+            <h3>
+              <span>📦 打包导出 (Pack) — 复用进程内已挂载游戏与 Wwise 索引</span>
+              <div class="row">
+                <button class="btn primary" id="btnStartPack" onclick="startPack()">▶ 开始打包</button>
+                <button class="btn danger" id="btnStopPack" onclick="stopTask()" disabled>⏹ 停止</button>
+              </div>
+            </h3>
+            <div class="grid-3">
+              <label class="field">
+                <span>Profile 预设（可选）</span>
+                <select id="p_profile">
+                  <option value="">（使用右侧打包队列 / 手动 Root）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>包名（可选，留空自动命名）</span>
+                <input id="p_name" type="text" placeholder="如 zipline / odradek" />
+              </label>
+              <label class="field">
+                <span>输出目录</span>
+                <input id="p_out" type="text" value="out" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>额外 Root 坐标（与右侧打包队列自动合并）</span>
+                <input id="p_roots" type="text" placeholder="逗号分隔，如 499:478" />
+              </label>
+              <label class="field">
+                <span>共享贴图目录（留空默认 &lt;out&gt;/_shared）</span>
+                <input id="p_sharedDir" type="text" placeholder="默认启用 <out>/_shared" />
+              </label>
+            </div>
+            <div class="checks">
+              <label class="chk"><input type="checkbox" id="p_noShared" /> 禁用共享贴图</label>
+              <label class="chk"><input type="checkbox" id="p_allLods" /> 导出全部 LOD</label>
+              <label class="chk"><input type="checkbox" id="p_noPng" /> 跳过 PNG 解包</label>
+              <label class="chk"><input type="checkbox" id="p_excludePaint" /> 排除公共脏污贴图</label>
+              <label class="chk"><input type="checkbox" id="p_flipNormalY" /> 翻转法线 Y</label>
+              <label class="chk"><input type="checkbox" id="p_noAnim" /> 跳过动画</label>
+              <label class="chk"><input type="checkbox" id="p_keepEdge" /> 保留原始 EdgeAnim</label>
+              <label class="chk"><input type="checkbox" id="p_noExe" /> 跳过 DS2.exe 状态机</label>
+              <label class="chk"><input type="checkbox" id="p_noAudio" /> 跳过音频</label>
+              <label class="chk"><input type="checkbox" id="p_haptics" /> 导出手柄振动轨</label>
+              <label class="chk"><input type="checkbox" id="p_audioLayers" /> 导出单轨 WAV</label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>音频变体策略</span>
+                <select id="p_audioVariants">
+                  <option value="default">default（默认混音）</option>
+                  <option value="all">all（全变体）</option>
+                  <option value="stems">stems（原子分轨）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>随机池渲染样本数</span>
+                <input id="p_randomSamples" type="number" min="1" max="16" value="3" />
+              </label>
+              <label class="field">
+                <span>已有 wwiser TXTP 缓存目录（可选）</span>
+                <input id="p_wwiserCache" type="text" placeholder="留空则按需局部生成" />
+              </label>
+            </div>
+            <details>
+              <summary class="muted" style="cursor:pointer;">查看等效 CLI 命令（仅供脚本复用）</summary>
+              <div class="console-box" id="cliPreview" style="margin-top:6px;max-height:80px;color:#7dd3fc;"></div>
+            </details>
+          </div>
+
+          <div class="card" style="flex:1;min-height:240px;">
+            <h3>
+              <span>打包实时输出</span>
+              <span id="packStatus" class="muted">等待执行</span>
+            </h3>
+            <div class="console-box" id="packConsole" style="flex:1;min-height:180px;">就绪。点击「开始打包」或右侧「立即打包队列」即可在进程内直接导出。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Crawl & Dump -->
+      <section class="center-view" id="view-tools">
+        <div class="scroll-view">
+          <div class="card">
+            <h3>
+              <span>🕸️ 依赖闭包预览 (Crawl)</span>
+              <button class="btn primary" onclick="startCrawl()">▶ 执行 Crawl</button>
+            </h3>
+            <div class="grid-3">
+              <label class="field">
+                <span>Root 坐标（留空自动使用右侧队列）</span>
+                <input id="c_roots" type="text" placeholder="如 31126:88" />
+              </label>
+              <label class="field">
+                <span>最大深度</span>
+                <input id="c_maxDepth" type="number" value="16" min="1" max="64" />
+              </label>
+              <label class="field">
+                <span>保存报告 JSON（可选）</span>
+                <input id="c_out" type="text" placeholder="如 out/crawl.json" />
+              </label>
+            </div>
+            <div id="crawlStatsBox" class="chip-row"></div>
+          </div>
+
+          <div class="card">
+            <h3>
+              <span>📄 原始对象 JSON 导出 &amp; JointID UUID 反查 (Dump)</span>
+              <button class="btn primary" onclick="startDump()">▶ 执行 Dump</button>
+            </h3>
+            <div class="grid-2">
+              <label class="field">
+                <span>对象坐标列表（逗号分隔）</span>
+                <input id="d_ids" type="text" placeholder="如 31126:6696,31126:25275" />
+              </label>
+              <label class="field">
+                <span>输出目录</span>
+                <input id="d_out" type="text" value="out/dump" />
+              </label>
+            </div>
+            <label class="field">
+              <span>反查 JointID UUID（可选，逗号分隔）</span>
+              <input id="d_uuids" type="text" placeholder="如 97f784e9-cd22-5c44-bc40-6e8abf539873" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Full Logs -->
+      <section class="center-view" id="view-logs">
+        <div class="viewer-toolbar">
+          <span class="mono" style="color:var(--accent);">实时任务日志</span>
+          <span id="globalTaskStatus" class="muted">空闲</span>
+          <span style="flex:1;"></span>
+          <button class="btn danger sm" id="btnStopLog" onclick="stopTask()" disabled>⏹ 停止任务</button>
+          <button class="btn sm" onclick="clearLogs()">清空日志</button>
+        </div>
+        <div class="console-box" id="mainConsole" style="flex:1;border:none;border-radius:0;">等待操作…</div>
+      </section>
+    </main>
+
+    <!-- RIGHT SIDEBAR: Live Inspector + Persistent Pack Queue -->
+    <aside class="sidebar-right">
+      <div class="inspector-section">
+        <div class="pane-header">
+          <div class="row" style="justify-content:space-between;">
+            <strong style="color:var(--accent);font-size:13px;">实体检查器 (Inspector)</strong>
+            <span id="inspIdBadge" class="mono muted">—</span>
+          </div>
+          <div id="pv_summary"></div>
+          <div class="sub-tabs cols-3">
+            <button class="sub-tab active" data-insp="parts" onclick="switchInspector('parts')">部件 (<span id="pv_partCount">0</span>)</button>
+            <button class="sub-tab" data-insp="comps" onclick="switchInspector('comps')">组件 (<span id="pv_compCount">0</span>)</button>
+            <button class="sub-tab" data-insp="json" onclick="switchInspector('json')">原始 JSON</button>
+          </div>
+        </div>
+
+        <div class="inspector-body">
+          <div id="insp-parts" class="insp-pane">
+            <div class="muted">选择左侧任意对象后，这里显示其 ModelPartResource 列表，点击即可单独预览或加入打包队列。</div>
+          </div>
+          <div id="insp-comps" class="insp-pane" style="display:none;">
+            <div class="muted">—</div>
+          </div>
+          <div id="insp-json" class="insp-pane" style="display:none;">
+            <pre class="pv-json" id="pv_rawJson">—</pre>
+          </div>
+        </div>
       </div>
 
-      <!-- Right: Entity Inspector -->
-      <div>
-        <div id="pv_summary"></div>
-        <div class="section-title">组件清单 (<span id="pv_compCount">0</span>)</div>
-        <div class="pv-list" id="pv_compList">输入坐标并点击「加载预览」</div>
+      <!-- Persistent Pack Queue -->
+      <div class="queue-section">
+        <div class="row" style="justify-content:space-between;">
+          <strong style="font-size:12.5px;color:#bae6fd;">📦 打包队列 (<span id="queueCount">0</span>)</strong>
+          <button class="btn sm" onclick="clearQueue()">清空</button>
+        </div>
+        <div class="queue-chips" id="queueChips">
+          <span class="muted">在左侧或预览区点「+」将实体/部件加入队列</span>
+        </div>
+        <div class="row">
+          <input id="q_bundleName" type="text" placeholder="包名 (可选，如 zipline)" oninput="$('p_name').value=this.value" />
+          <button class="btn primary" id="btnQuickPack" onclick="quickPackQueue()" disabled>一键打包</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
 
-        <div class="section-title" style="margin-top:10px;">关联 ModelPart (<span id="pv_partCount">0</span>)</div>
-        <div class="pv-list" id="pv_partList">—</div>
-
-        <details style="margin-top:10px;">
-          <summary style="cursor:pointer;color:var(--accent);font-size:12px;">展开查看原始对象 JSON</summary>
-          <pre class="pv-json" id="pv_rawJson">—</pre>
-        </details>
+<!-- Settings / Doctor Modal -->
+<div class="modal-backdrop" id="settingsModal" onclick="if(event.target===this)closeSettings()">
+  <div class="modal">
+    <div class="modal-head">
+      <span>⚙️ 全局环境配置 &amp; 工具链诊断 (Doctor)</span>
+      <button class="btn sm" onclick="closeSettings()">✕</button>
+    </div>
+    <div class="modal-body">
+      <label class="field">
+        <span>DS2 游戏目录（自动持久化挂载，进程内 0 重复挂载）</span>
+        <div class="row">
+          <input id="g_gameDir" type="text" placeholder="K:\SteamLibrary\steamapps\common\DEATH STRANDING 2 - ON THE BEACH" />
+          <button class="btn primary" id="btnMountGame" onclick="mountGameNow()">挂载 / 切换</button>
+        </div>
+      </label>
+      <div class="grid-2">
+        <label class="field">
+          <span>音频映射表 sound_wem_mapping.json（自动探测）</span>
+          <input id="g_soundMap" type="text" placeholder="留空自动探测 ..\Odradek-wwise-namer\..." />
+        </label>
+        <label class="field">
+          <span>外部工具目录 --tools-dir（可选）</span>
+          <input id="g_toolsDir" type="text" placeholder="默认使用项目 tools/" />
+        </label>
+      </div>
+      <div class="row">
+        <button class="btn" onclick="runDoctor()">🩺 刷新工具链状态</button>
+        <button class="btn" onclick="runSetupTools()">⬇️ 自动下载 wwiser / vgmstream</button>
+        <span id="docStatus" class="muted"></span>
+      </div>
+      <div id="doctorBox" style="background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:8px 10px;max-height:260px;overflow-y:auto;">
+        <span class="muted">点击「刷新工具链状态」检查外部依赖…</span>
       </div>
     </div>
-  </div>
-
-  <!-- CRAWL -->
-  <div class="card pane" id="pane-crawl">
-    <h2>Crawl — 预览资产依赖图（不导出大文件）</h2>
-    <div class="grid-3">
-      <label class="field">
-        <span class="lbl">Profile 预设 <code>--profile</code></span>
-        <select id="c_profileSelect">
-          <option value="">（手动填 Root）</option>
-        </select>
-      </label>
-      <label class="field">
-        <span class="lbl">Root 对象（逗号分隔） <code>--root</code></span>
-        <input id="c_roots" type="text" placeholder="例如 31126:88" />
-      </label>
-      <label class="field">
-        <span class="lbl">保存 JSON 路径（可选） <code>--out</code></span>
-        <input id="c_out" type="text" placeholder="例如 out/crawl_preview.json" />
-      </label>
-      <label class="field">
-        <span class="lbl">最大深度 <code>--max-depth</code></span>
-        <input id="c_maxDepth" type="number" min="1" max="64" value="16" />
-      </label>
-      <label class="field">
-        <span class="lbl">探测深度 <code>--max-probe-depth</code></span>
-        <input id="c_maxProbe" type="number" min="0" max="16" value="3" />
-      </label>
-      <div class="checks" style="align-self:end;padding-bottom:6px;">
-        <label class="chk"><input type="checkbox" id="c_edges" /> 记录引用边 <small>--edges</small></label>
-      </div>
-    </div>
-  </div>
-
-  <!-- DUMP -->
-  <div class="card pane" id="pane-dump">
-    <h2>Dump — 导出指定对象原始 JSON &amp; UUID 反查</h2>
-    <div class="grid-2">
-      <label class="field">
-        <span class="lbl">对象 ID 列表（逗号分隔） <code>--ids</code></span>
-        <input id="d_ids" type="text" placeholder="例如 31126:6696,31126:25275,31126:1667" />
-      </label>
-      <label class="field">
-        <span class="lbl">输出目录 <code>--out</code></span>
-        <input id="d_out" type="text" value="out/dump" />
-      </label>
-    </div>
-    <label class="field">
-      <span class="lbl">反查 JointID UUID（可选，逗号分隔） <code>--resolve-uuids</code></span>
-      <input id="d_uuids" type="text" placeholder="例如 97f784e9-cd22-5c44-bc40-6e8abf539873,719c3ca8-138d-ff49-8715-4d05abf4f224" />
-    </label>
-  </div>
-
-  <!-- DOCTOR / SETUP -->
-  <div class="card pane" id="pane-doctor">
-    <h2>Doctor / Setup Tools — 环境检查与外部工具安装</h2>
-    <div class="grid-2">
-      <label class="field">
-        <span class="lbl">操作</span>
-        <select id="t_sub">
-          <option value="doctor">doctor — 检查本地工具链与游戏目录</option>
-          <option value="setup-tools">setup-tools — 自动下载 wwiser / vgmstream</option>
-        </select>
-      </label>
-      <div class="checks" style="align-self:end;padding-bottom:6px;">
-        <label class="chk"><input type="checkbox" id="t_json" /> JSON 输出 <small>doctor --json</small></label>
-        <label class="chk"><input type="checkbox" id="t_force" /> 强制重新下载 <small>setup-tools --force</small></label>
-      </div>
-    </div>
-  </div>
-
-  <!-- Command preview & runner -->
-  <div class="card">
-    <h2>生成的 CLI 命令</h2>
-    <div class="cmd-box" id="cmdPreview">chiralpacker pack ...</div>
-    <div class="actions">
-      <button class="btn primary" id="btnRun" onclick="runCurrent()" disabled>▶ 运行</button>
-      <button class="btn danger" id="btnStop" onclick="stopRun()" disabled>⏹ 停止</button>
-      <button class="btn" onclick="copyCmd()">📋 复制命令</button>
-      <button class="btn" onclick="clearConsole()">清空日志</button>
-      <span id="runStatus" class="hint"></span>
-    </div>
-  </div>
-
-  <!-- Streaming console -->
-  <div class="card">
-    <h2>实时输出日志</h2>
-    <div id="console">等待操作…</div>
   </div>
 </div>
 
 <script>
-let isLiveServer = false;
-let currentTab = 'pack';
-let abortCtrl = null;
-let foundIds = new Set();
-let audioEntityIds = new Set();
-let audioGraphIds = new Set();
-let partHitMap = new Map();
-
 const $ = id => document.getElementById(id);
 
-function quoteArg(a) {
-  if (!a) return '""';
-  return /[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a;
-}
+const state = {
+  centerView: 'viewer',
+  explorerTab: 'audio',
+  inspectorTab: 'parts',
+  profiles: [],
+  explorerItems: [],   // normalized cards for current explorer tab
+  activePreviewId: '',
+  history: [],
+  queue: [],
+  taskRunning: false,
+  taskAbort: null
+};
 
-function buildArgs() {
-  const gameDir = $('g_gameDir').value.trim();
-  const toolsDir = $('g_toolsDir').value.trim();
-  const args = [];
-
-  if (currentTab === 'pack') {
-    args.push('pack');
-    if (gameDir) args.push('--game-dir', gameDir);
-    if (toolsDir) args.push('--tools-dir', toolsDir);
-    const prof = $('p_profileSelect').value.trim();
-    if (prof) args.push('--profile', prof);
-    const roots = $('p_roots').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
-    for (const r of roots) args.push('--root', r);
-    const out = $('p_out').value.trim();
-    if (out) args.push('--out', out);
-    const name = $('p_name').value.trim();
-    if (name) args.push('--name', name);
-    const noShared = $('p_noShared').checked;
-    $('p_sharedDir').disabled = noShared;
-    const shared = $('p_sharedDir').value.trim();
-    if (noShared) args.push('--no-shared');
-    else if (shared) args.push('--shared-dir', shared);
-    const wcache = $('p_wwiserCache').value.trim();
-    if (wcache) args.push('--wwiser-cache', wcache);
-
-    if ($('p_allLods').checked) args.push('--all-lods');
-    if ($('p_noPng').checked) args.push('--no-png');
-    if ($('p_excludePaint').checked) args.push('--exclude-common-paint');
-    if ($('p_flipNormalY').checked) args.push('--flip-normal-y');
-    if ($('p_noAnim').checked) args.push('--no-animations');
-    if ($('p_keepEdge').checked) args.push('--keep-raw-edge');
-    if ($('p_noExe').checked) args.push('--no-exe-analysis');
-    if ($('p_noAudio').checked) args.push('--no-audio');
-    const av = $('p_audioVariants').value;
-    if (av && av !== 'default') args.push('--audio-variants', av);
-    const rs = $('p_randomSamples').value.trim();
-    if (rs && rs !== '3') args.push('--random-samples', rs);
-    if ($('p_haptics').checked) args.push('--export-haptics');
-    if ($('p_audioLayers').checked) args.push('--export-audio-layers');
-  } else if (currentTab === 'find') {
-    args.push('find');
-    const pat = $('f_pattern').value.trim();
-    if (pat) args.push(pat);
-    if (gameDir) args.push('--game-dir', gameDir);
-    const lim = $('f_limit').value.trim();
-    if (lim && lim !== '50') args.push('--limit', lim);
-    if ($('f_exact').checked) args.push('--exact');
-    if ($('f_parents').checked) args.push('--parents');
-    if ($('f_noOwners').checked) args.push('--no-owners');
-    const sp = $('f_saveProfile').value.trim();
-    if (sp) args.push('--save-profile', sp);
-  } else if (currentTab === 'find-audio') {
-    args.push('find-audio');
-    const q = $('fa_query').value.trim();
-    if (q) args.push(q);
-    if (gameDir && !$('fa_noOwners').checked) args.push('--game-dir', gameDir);
-    const sm = $('g_soundMap').value.trim();
-    if (sm) args.push('--sound-map', sm);
-    if ($('fa_exact').checked) args.push('--exact');
-    if ($('fa_noParents').checked) args.push('--no-parents');
-    if ($('fa_noOwners').checked) args.push('--no-owners');
-    const mh = $('fa_maxHops').value.trim();
-    if (mh && mh !== '8') args.push('--max-hops', mh);
-    const lim = $('fa_limit').value.trim();
-    if (lim && lim !== '30') args.push('--limit', lim);
-  } else if (currentTab === 'parts') {
-    const mode = $('pt_mode').value;
-    $('pt_rootWrap').style.display = mode === 'list-parts' ? '' : 'none';
-    $('pt_outWrap').style.display = mode === 'list-parts' ? '' : 'none';
-    $('pt_groupWrap').style.display = mode === 'find-part' ? '' : 'none';
-    if (mode === 'list-parts') {
-      args.push('list-parts');
-      if (gameDir) args.push('--game-dir', gameDir);
-      const roots = $('pt_root').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
-      for (const r of roots) args.push('--root', r);
-      const kw = $('pt_keyword').value.trim();
-      if (kw) args.push('--filter', kw);
-      const out = $('pt_out').value.trim();
-      if (out) args.push('--out', out);
-    } else {
-      args.push('find-part');
-      const kw = $('pt_keyword').value.trim();
-      if (kw) args.push(kw);
-      if (gameDir) args.push('--game-dir', gameDir);
-      const grp = $('pt_group').value.trim();
-      if (grp) args.push('--group', grp);
-    }
-  } else if (currentTab === 'crawl') {
-    args.push('crawl');
-    if (gameDir) args.push('--game-dir', gameDir);
-    const prof = $('c_profileSelect').value.trim();
-    if (prof) args.push('--profile', prof);
-    const roots = $('c_roots').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
-    for (const r of roots) args.push('--root', r);
-    const out = $('c_out').value.trim();
-    if (out) args.push('--out', out);
-    const md = $('c_maxDepth').value.trim();
-    if (md && md !== '16') args.push('--max-depth', md);
-    const mp = $('c_maxProbe').value.trim();
-    if (mp && mp !== '3') args.push('--max-probe-depth', mp);
-    if ($('c_edges').checked) args.push('--edges');
-  } else if (currentTab === 'dump') {
-    args.push('dump');
-    if (gameDir) args.push('--game-dir', gameDir);
-    const ids = $('d_ids').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
-    if (ids.length) args.push('--ids', ids.join(','));
-    const uuids = $('d_uuids').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
-    if (uuids.length) args.push('--resolve-uuids', uuids.join(','));
-    const out = $('d_out').value.trim();
-    if (out) args.push('--out', out);
-  } else if (currentTab === 'doctor') {
-    const sub = $('t_sub').value;
-    args.push(sub);
-    if (sub === 'doctor') {
-      if (gameDir) args.push('--game-dir', gameDir);
-      if (toolsDir) args.push('--tools-dir', toolsDir);
-      if ($('t_json').checked) args.push('--json');
-    } else {
-      if (toolsDir) args.push('--tools-dir', toolsDir);
-      if ($('t_force').checked) args.push('--force');
-    }
-  }
-  return args;
-}
-
-function updatePreview() {
-  const args = buildArgs();
-  $('cmdPreview').textContent = 'chiralpacker ' + args.map(quoteArg).join(' ');
-  try {
-    localStorage.setItem('cp_gameDir', $('g_gameDir').value);
-    localStorage.setItem('cp_toolsDir', $('g_toolsDir').value);
-    localStorage.setItem('cp_soundMap', $('g_soundMap').value);
-  } catch {}
-}
-
-function copyCmd() {
-  const txt = $('cmdPreview').textContent;
-  navigator.clipboard?.writeText(txt).then(() => {
-    $('runStatus').textContent = '已复制到剪贴板';
-    setTimeout(() => { if ($('runStatus').textContent === '已复制到剪贴板') $('runStatus').textContent = ''; }, 1800);
-  });
-}
-
-function appendLog(line, cls = '') {
-  const el = $('console');
-  const span = document.createElement('div');
-  if (cls) span.className = cls;
-  span.textContent = line;
-  el.appendChild(span);
-  el.scrollTop = el.scrollHeight;
-
-  if (currentTab === 'find') {
-    const matches = line.match(/\b\d{3,6}:\d{1,6}\b/g);
-    if (matches) {
-      let changed = false;
-      for (const m of matches) {
-        if (!foundIds.has(m)) { foundIds.add(m); changed = true; }
-      }
-      if (changed) renderFindHits();
-    }
-  } else if (currentTab === 'find-audio') {
-    const em = line.match(/\[ENTITY\]\s+(\d+:\d+)/);
-    if (em && !audioEntityIds.has(em[1])) {
-      audioEntityIds.add(em[1]);
-      renderAudioHits();
-    }
-    const gm = line.match(/GraphProgram\s*:\s*(\d+:\d+)/);
-    if (gm && !audioGraphIds.has(gm[1])) {
-      audioGraphIds.add(gm[1]);
-      renderAudioHits();
-    }
-  } else if (currentTab === 'parts') {
-    const pm = line.match(/\[PART\]\s+(\d+:\d+)\s+\(([^)]*)\)/);
-    if (pm && !partHitMap.has(pm[1])) {
-      partHitMap.set(pm[1], pm[2]);
-      renderPartHits();
-    }
-  }
-}
-
-function renderPartHits() {
-  const pw = $('partHitsWrap'), pb = $('partHits');
-  pw.style.display = partHitMap.size ? 'block' : 'none';
-  pb.innerHTML = '';
-  let count = 0;
-  for (const [id, label] of partHitMap.entries()) {
-    if (++count > 80) break;
-    const grp = document.createElement('span');
-    grp.style.display = 'inline-flex';
-    grp.style.gap = '2px';
-    const b = document.createElement('button');
-    b.className = 'hit-chip';
-    b.style.borderColor = '#38bdf8';
-    b.textContent = label ? `${id} · ${label}` : id;
-    b.title = '点击填入 Pack --root';
-    b.onclick = () => {
-      const cur = $('p_roots').value.split(/[,\s]+/).filter(Boolean);
-      if (!cur.includes(id)) cur.push(id);
-      $('p_roots').value = cur.join(',');
-      $('p_profileSelect').value = '';
-      switchTab('pack');
-      updatePreview();
-    };
-    const pv = document.createElement('button');
-    pv.className = 'hit-chip';
-    pv.style.borderColor = '#38bdf8';
-    pv.textContent = '👁';
-    pv.title = '预览此部件 3D 模型';
-    pv.onclick = () => openPreview(id);
-    grp.appendChild(b);
-    grp.appendChild(pv);
-    pb.appendChild(grp);
-  }
-}
-
-function renderAudioHits() {
-  const ew = $('audioEntityHitsWrap'), eb = $('audioEntityHits');
-  ew.style.display = audioEntityIds.size ? 'block' : 'none';
-  eb.innerHTML = '';
-  for (const id of [...audioEntityIds].slice(0, 60)) {
-    const grp = document.createElement('span');
-    grp.style.display = 'inline-flex';
-    grp.style.gap = '2px';
-    const b = document.createElement('button');
-    b.className = 'hit-chip';
-    b.style.borderColor = '#22c55e';
-    b.style.color = '#86efac';
-    b.textContent = id;
-    b.title = '点击填入 Pack --root';
-    b.onclick = () => {
-      const cur = $('p_roots').value.split(/[,\s]+/).filter(Boolean);
-      if (!cur.includes(id)) cur.push(id);
-      $('p_roots').value = cur.join(',');
-      $('p_profileSelect').value = '';
-      switchTab('pack');
-      updatePreview();
-    };
-    const pv = document.createElement('button');
-    pv.className = 'hit-chip';
-    pv.style.borderColor = '#22c55e';
-    pv.textContent = '👁';
-    pv.title = '预览此 Entity 内容与 3D 模型';
-    pv.onclick = () => openPreview(id);
-    grp.appendChild(b);
-    grp.appendChild(pv);
-    eb.appendChild(grp);
-  }
-
-  const gw = $('audioGraphHitsWrap'), gb = $('audioGraphHits');
-  gw.style.display = audioGraphIds.size ? 'block' : 'none';
-  gb.innerHTML = '';
-  for (const id of [...audioGraphIds].slice(0, 60)) {
-    const b = document.createElement('button');
-    b.className = 'hit-chip';
-    b.textContent = id;
-    b.title = '点击填入 Dump --ids';
-    b.onclick = () => {
-      const cur = $('d_ids').value.split(/[,\s]+/).filter(Boolean);
-      if (!cur.includes(id)) cur.push(id);
-      $('d_ids').value = cur.join(',');
-      switchTab('dump');
-      updatePreview();
-    };
-    gb.appendChild(b);
-  }
-}
-
-function renderFindHits() {
-  const wrap = $('findHitsWrap');
-  const box = $('findHits');
-  if (foundIds.size === 0) { wrap.style.display = 'none'; return; }
-  wrap.style.display = 'block';
-  box.innerHTML = '';
-  for (const id of [...foundIds].slice(0, 60)) {
-    const grp = document.createElement('span');
-    grp.style.display = 'inline-flex';
-    grp.style.gap = '2px';
-    const b = document.createElement('button');
-    b.className = 'hit-chip';
-    b.textContent = id;
-    b.title = '点击添加到 Pack --root';
-    b.onclick = () => {
-      const cur = $('p_roots').value.split(/[,\s]+/).filter(Boolean);
-      if (!cur.includes(id)) cur.push(id);
-      $('p_roots').value = cur.join(',');
-      $('p_profileSelect').value = '';
-      switchTab('pack');
-      updatePreview();
-    };
-    const pv = document.createElement('button');
-    pv.className = 'hit-chip';
-    pv.textContent = '👁';
-    pv.title = '预览实体与 3D 模型';
-    pv.onclick = () => openPreview(id);
-    grp.appendChild(b);
-    grp.appendChild(pv);
-    box.appendChild(grp);
-  }
-}
-
-function clearConsole() {
-  $('console').innerHTML = '';
-  foundIds.clear();
-  audioEntityIds.clear();
-  audioGraphIds.clear();
-  partHitMap.clear();
-  renderFindHits();
-  renderAudioHits();
-  renderPartHits();
-}
-
-async function runArgs(args) {
-  if (!isLiveServer) return;
-  clearConsole();
-  $('btnRun').disabled = true;
-  $('btnStop').disabled = false;
-  $('runStatus').textContent = '运行中…';
-  appendLog('$ chiralpacker ' + args.map(quoteArg).join(' '), 'log-sys');
-
-  abortCtrl = new AbortController();
-  try {
-    const resp = await fetch('/api/run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ args }),
-      signal: abortCtrl.signal
-    });
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const parts = buf.split('\n\n');
-      buf = parts.pop();
-      for (const part of parts) {
-        const line = part.replace(/^data:\s?/, '');
-        if (!line) continue;
-        try {
-          const ev = JSON.parse(line);
-          if (ev.type === 'stdout') appendLog(ev.text);
-          else if (ev.type === 'stderr') appendLog(ev.text, 'log-err');
-          else if (ev.type === 'exit') {
-            appendLog(`[进程退出，代码 ${ev.code}]`, ev.code === 0 ? 'log-ok' : 'log-err');
-            $('runStatus').textContent = ev.code === 0 ? '完成 (exit 0)' : `失败 (exit ${ev.code})`;
-          }
-        } catch {
-          appendLog(line);
-        }
-      }
-    }
-  } catch (e) {
-    if (e.name !== 'AbortError') appendLog('[连接错误] ' + e.message, 'log-err');
-  } finally {
-    $('btnRun').disabled = false;
-    $('btnStop').disabled = true;
-    abortCtrl = null;
-  }
-}
-
-function runCurrent() { runArgs(buildArgs()); }
-
-function quickRun(baseArgs) {
-  const args = [...baseArgs];
-  const gd = $('g_gameDir').value.trim();
-  const td = $('g_toolsDir').value.trim();
-  if (gd) args.push('--game-dir', gd);
-  if (td) args.push('--tools-dir', td);
-  runArgs(args);
-}
-
-async function stopRun() {
-  try { await fetch('/api/stop', { method: 'POST' }); } catch {}
-  abortCtrl?.abort();
-  $('runStatus').textContent = '已停止';
-}
-
-function switchTab(name) {
-  currentTab = name;
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
-  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
-  updatePreview();
-}
-
-document.querySelectorAll('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
-document.querySelectorAll('input, select').forEach(el => {
-  el.addEventListener('input', updatePreview);
-  el.addEventListener('change', updatePreview);
-});
-
+// ===== Persistence & Init =====
 async function init() {
   try {
-    const savedGd = localStorage.getItem('cp_gameDir');
-    const savedTd = localStorage.getItem('cp_toolsDir');
-    const savedSm = localStorage.getItem('cp_soundMap');
-    if (savedGd) $('g_gameDir').value = savedGd;
-    if (savedTd) $('g_toolsDir').value = savedTd;
-    if (savedSm) $('g_soundMap').value = savedSm;
+    const gd = localStorage.getItem('cp_gameDir');
+    const td = localStorage.getItem('cp_toolsDir');
+    const sm = localStorage.getItem('cp_soundMap');
+    if (gd) $('g_gameDir').value = gd;
+    if (td) $('g_toolsDir').value = td;
+    if (sm) $('g_soundMap').value = sm;
   } catch {}
 
-  if (location.protocol.startsWith('http')) {
-    try {
-      const info = await fetch('/api/info').then(r => r.json());
-      isLiveServer = true;
-      $('modeBadge').textContent = '本地服务已连接';
-      $('modeBadge').className = 'badge live';
-      $('btnRun').disabled = false;
-      $('btnQuickDoctor').disabled = false;
-      if (!$('g_gameDir').value && info.default_game_dir) $('g_gameDir').value = info.default_game_dir;
-      if (!$('g_soundMap').value && info.default_sound_map) $('g_soundMap').value = info.default_sound_map;
-      for (const selId of ['p_profileSelect', 'c_profileSelect']) {
-        const sel = $(selId);
-        for (const p of (info.profiles || [])) {
-          const opt = document.createElement('option');
-          opt.value = p;
-          opt.textContent = p;
-          sel.appendChild(opt);
-        }
-      }
-      appendLog(`已连接到 ChiralPacker 本地服务 (工作目录: ${info.cwd})`, 'log-sys');
-    } catch {
-      setStaticMode();
-    }
-  } else {
-    setStaticMode();
-  }
-  updatePreview();
-}
-
-function setStaticMode() {
-  isLiveServer = false;
-  $('modeBadge').textContent = '静态命令生成模式（运行 chiralpacker ui 可一键执行）';
-  $('modeBadge').className = 'badge static';
-  // Provide built-in fallback profiles
-  for (const selId of ['p_profileSelect', 'c_profileSelect']) {
-    const sel = $(selId);
-    for (const p of ['bb_pod', 'odradek']) {
+  try {
+    const info = await fetch('/api/info').then(r => r.json());
+    if (!$('g_gameDir').value && info.default_game_dir) $('g_gameDir').value = info.default_game_dir;
+    if (!$('g_soundMap').value && info.default_sound_map) $('g_soundMap').value = info.default_sound_map;
+    state.profiles = info.profiles || [];
+    const pSel = $('p_profile');
+    for (const p of state.profiles) {
       const opt = document.createElement('option');
       opt.value = p;
       opt.textContent = p;
-      sel.appendChild(opt);
+      pSel.appendChild(opt);
     }
+    updateMountBadge(info.game_mounted, info.mount_count, info.mounted_game_dir);
+    appendLog(`已连接 ChiralPacker Studio 本地后端 (工作目录: ${info.cwd})`, 'log-sys');
+    if ($('g_gameDir').value && !info.game_mounted) {
+      // Silently pre-mount once in background so first search/preview is instant!
+      mountGameNow(true);
+    }
+  } catch (e) {
+    $('mountText').textContent = '未连接本地服务';
+    $('mountDot').className = 'dot err';
+    appendLog('无法连接后端，请通过 chiralpacker ui 启动本界面。', 'log-err');
+  }
+  updateCliPreview();
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem('cp_gameDir', $('g_gameDir').value.trim());
+    localStorage.setItem('cp_toolsDir', $('g_toolsDir').value.trim());
+    localStorage.setItem('cp_soundMap', $('g_soundMap').value.trim());
+  } catch {}
+}
+
+function updateMountBadge(mounted, count, dir) {
+  if (mounted) {
+    $('mountDot').className = 'dot ok';
+    $('mountText').textContent = `游戏已挂载 (${count}次)`;
+    $('mountPill').title = `已持久化挂载: ${dir}\n所有搜索、预览与打包均复用此实例`;
+  } else {
+    $('mountDot').className = 'dot warn';
+    $('mountText').textContent = '未挂载游戏';
   }
 }
 
-init();
+async function mountGameNow(silent = false) {
+  saveSettings();
+  const gd = $('g_gameDir').value.trim();
+  if (!gd) {
+    if (!silent) $('docStatus').textContent = '请先填写游戏目录';
+    return;
+  }
+  $('mountDot').className = 'dot warn';
+  $('mountText').textContent = '正在挂载游戏…';
+  $('btnMountGame').disabled = true;
+  try {
+    const r = await fetch('/api/mount', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameDir: gd })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const data = await r.json();
+    updateMountBadge(true, data.mount_count, data.mounted_game_dir);
+    const msg = data.already_mounted
+      ? `已复用挂载实例 (${data.mounted_game_dir})`
+      : `首次挂载完成 (${data.elapsed_ms}ms)，后续操作 0 重复挂载`;
+    if (!silent) $('docStatus').textContent = msg;
+    appendLog('[Mount] ' + msg, 'log-ok');
+  } catch (e) {
+    $('mountDot').className = 'dot err';
+    $('mountText').textContent = '挂载失败';
+    if (!silent) $('docStatus').textContent = '挂载失败: ' + e.message;
+    appendLog('[Mount Error] ' + e.message, 'log-err');
+  } finally {
+    $('btnMountGame').disabled = false;
+  }
+}
 
-// ================= Entity Inspector & Zero-Dependency WebGL 3D Viewer =================
+// ===== Navigation =====
+function switchCenter(view) {
+  state.centerView = view;
+  document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.center-view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
+  if (view === 'viewer') setTimeout(() => glRender(), 30);
+  if (view === 'pack') updateCliPreview();
+}
+
+function switchExplorer(tab) {
+  state.explorerTab = tab;
+  document.querySelectorAll('[data-exp]').forEach(b => b.classList.toggle('active', b.dataset.exp === tab));
+  document.querySelectorAll('.exp-form').forEach(f => f.style.display = f.id === 'exp-' + tab ? '' : 'none');
+  if (tab === 'profiles') renderProfilesList();
+}
+
+function switchInspector(tab) {
+  state.inspectorTab = tab;
+  document.querySelectorAll('[data-insp]').forEach(b => b.classList.toggle('active', b.dataset.insp === tab));
+  document.querySelectorAll('.insp-pane').forEach(p => p.style.display = p.id === 'insp-' + tab ? '' : 'none');
+}
+
+function togglePartMode() {
+  const m = $('qp_mode').value;
+  $('qp_rootRow').style.display = m === 'list-parts' ? '' : 'none';
+  $('qp_groupRow').style.display = m === 'find-part' ? '' : 'none';
+  $('qp_kw').placeholder = m === 'list-parts' ? '过滤关键词 (可选，如 hood / boot)' : '贴图路径关键词 (如 grss / hood)';
+}
+
+function openSettings(autoDoctor = false) {
+  $('settingsModal').classList.add('open');
+  if (autoDoctor) runDoctor();
+}
+function closeSettings() {
+  saveSettings();
+  $('settingsModal').classList.remove('open');
+}
+
+// ===== Left Sidebar Queries (All In-Process, Zero Remount!) =====
+function setExpLoading(btnId, text) {
+  if (btnId) $(btnId).disabled = true;
+  $('expStatus').textContent = text;
+}
+function clearExpLoading(btnId) {
+  if (btnId) $(btnId).disabled = false;
+}
+
+async function searchAudio() {
+  saveSettings();
+  const q = $('q_audio').value.trim();
+  if (!q) return;
+  setExpLoading('btnSearchAudio', `正在反查音频 "${q}"…`);
+  try {
+    const qs = new URLSearchParams({
+      query: q,
+      gameDir: $('g_gameDir').value.trim(),
+      soundMap: $('g_soundMap').value.trim(),
+      exact: $('qa_exact').checked,
+      noParents: $('qa_noParents').checked,
+      noOwners: $('qa_noOwners').checked,
+      maxHops: $('qa_hops').value || '8',
+      limit: $('qa_limit').value || '40'
+    });
+    const r = await fetch('/api/find-audio?' + qs.toString());
+    if (!r.ok) throw new Error(await r.text());
+    const data = await r.json();
+    if (data.mount_count > 0) updateMountBadge(true, data.mount_count, $('g_gameDir').value.trim());
+
+    state.explorerItems = (data.hits || []).map(h => ({
+      title: h.resource_name || '(unnamed)',
+      sub: `${h.match_reason} · GP:${h.graph_program || '-'} · WEMs:${(h.wem_ids || []).slice(0,3).join(',')}`,
+      primaryId: (h.owner_entities && h.owner_entities[0]) ? h.owner_entities[0].entity_id : (h.graph_program || ''),
+      entities: (h.owner_entities || []).map(o => ({ id: o.entity_id, label: `${o.entity_id} · ${o.entity_type} (${o.hops}h)` })),
+      parts: h.graph_program ? [{ id: h.graph_program, label: `GP ${h.graph_program}` }] : []
+    }));
+    $('expStatus').textContent = `音频反查: ${data.count} 条 · ${data.elapsed_ms}ms`;
+    renderExplorerResults();
+  } catch (e) {
+    $('expStatus').textContent = '查询失败: ' + e.message;
+  } finally {
+    clearExpLoading('btnSearchAudio');
+  }
+}
+
+async function searchParts() {
+  saveSettings();
+  const mode = $('qp_mode').value;
+  setExpLoading('btnSearchParts', mode === 'list-parts' ? '正在列出实体部件…' : '正在按贴图反查部件…');
+  try {
+    let url;
+    if (mode === 'list-parts') {
+      const roots = $('qp_roots').value.trim();
+      if (!roots) throw new Error('请输入实体坐标（如 31126:64）');
+      const qs = new URLSearchParams({ roots, filter: $('qp_kw').value.trim(), gameDir: $('g_gameDir').value.trim() });
+      url = '/api/list-parts?' + qs.toString();
+    } else {
+      const kw = $('qp_kw').value.trim();
+      if (!kw) throw new Error('请输入关键词（如 grss / hood）');
+      const qs = new URLSearchParams({ keyword: kw, group: $('qp_group').value.trim(), gameDir: $('g_gameDir').value.trim() });
+      url = '/api/find-part?' + qs.toString();
+    }
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(await r.text());
+    const data = await r.json();
+    if (data.mount_count > 0) updateMountBadge(true, data.mount_count, $('g_gameDir').value.trim());
+
+    if (mode === 'list-parts') {
+      state.explorerItems = (data.parts || []).map(p => ({
+        title: (p.primary_names && p.primary_names.length ? p.primary_names.join(', ') : '(unnamed)') + (p.is_hide_by_default ? ' [隐藏]' : ''),
+        sub: (p.texture_paths || []).slice(0, 1).join(''),
+        primaryId: p.part_id,
+        entities: [],
+        parts: [{ id: p.part_id, label: `PART ${p.part_id}` }]
+      }));
+    } else {
+      state.explorerItems = (data.hits || []).map(h => {
+        const p0 = (h.matched_paths && h.matched_paths[0]) || h.texture_set_id;
+        const shortName = p0.split(/[\\/]/).pop();
+        return {
+          title: shortName,
+          sub: p0,
+          primaryId: (h.model_part_ids && h.model_part_ids[0]) || (h.owner_entity_ids && h.owner_entity_ids[0]) || h.texture_set_id,
+          parts: (h.model_part_ids || []).map(id => ({ id, label: `PART ${id}` })),
+          entities: (h.owner_entity_ids || []).map(id => ({ id, label: `ENT ${id}` }))
+        };
+      });
+    }
+    $('expStatus').textContent = `部件查询: ${data.count} 条 · ${data.elapsed_ms}ms`;
+    renderExplorerResults();
+  } catch (e) {
+    $('expStatus').textContent = '查询失败: ' + e.message;
+  } finally {
+    clearExpLoading('btnSearchParts');
+  }
+}
+
+async function searchRtti() {
+  saveSettings();
+  const pat = $('q_rtti').value.trim();
+  if (!pat) return;
+  setExpLoading('btnSearchRtti', `正在搜索 RTTI "${pat}"…`);
+  try {
+    const qs = new URLSearchParams({
+      pattern: pat,
+      gameDir: $('g_gameDir').value.trim(),
+      exact: $('qr_exact').checked,
+      parents: $('qr_parents').checked,
+      noOwners: $('qr_noOwners').checked,
+      limit: $('qr_limit').value || '60'
+    });
+    const r = await fetch('/api/find?' + qs.toString());
+    if (!r.ok) throw new Error(await r.text());
+    const data = await r.json();
+    if (data.mount_count > 0) updateMountBadge(true, data.mount_count, $('g_gameDir').value.trim());
+
+    state.explorerItems = (data.hits || []).map(h => ({
+      title: `${h.type_name}`,
+      sub: `对象 ${h.object_id}`,
+      primaryId: (h.owner_entities && h.owner_entities[0]) ? h.owner_entities[0].entity_id : h.object_id,
+      parts: [{ id: h.object_id, label: h.object_id }],
+      entities: (h.owner_entities || []).map(o => ({ id: o.entity_id, label: `${o.entity_id} · ${o.entity_type}` }))
+    }));
+    $('expStatus').textContent = `RTTI 命中: ${data.count} 条 · ${data.elapsed_ms}ms`;
+    renderExplorerResults();
+  } catch (e) {
+    $('expStatus').textContent = '查询失败: ' + e.message;
+  } finally {
+    clearExpLoading('btnSearchRtti');
+  }
+}
+
+function renderProfilesList() {
+  state.explorerItems = state.profiles.map(p => ({
+    title: p,
+    sub: '点击解析抗补丁 Profile 并预览 3D',
+    profileName: p,
+    entities: [],
+    parts: []
+  }));
+  $('expStatus').textContent = `已发现 ${state.profiles.length} 个 Profile 预设`;
+  renderExplorerResults();
+}
+
+async function resolveAndPreviewProfile(name) {
+  $('expStatus').textContent = `正在解析 Profile "${name}"…`;
+  try {
+    const qs = new URLSearchParams({ name, gameDir: $('g_gameDir').value.trim() });
+    const r = await fetch('/api/profile/resolve?' + qs.toString());
+    if (!r.ok) throw new Error(await r.text());
+    const data = await r.json();
+    $('expStatus').textContent = `Profile ${name}: ${(data.roots || []).join(', ')}`;
+    if (data.roots && data.roots.length > 0) {
+      previewId(data.roots[0]);
+      for (const id of data.roots) addToQueue(id);
+      $('q_bundleName').value = name;
+      $('p_name').value = name;
+    }
+  } catch (e) {
+    $('expStatus').textContent = '解析失败: ' + e.message;
+  }
+}
+
+function renderExplorerResults() {
+  const kw = $('expFilter').value.trim().toLowerCase();
+  const box = $('expResults');
+  const list = kw
+    ? state.explorerItems.filter(it =>
+        (it.title + ' ' + it.sub + ' ' + it.entities.map(e=>e.label).join(' ') + ' ' + it.parts.map(p=>p.label).join(' ')).toLowerCase().includes(kw))
+    : state.explorerItems;
+
+  if (!list.length) {
+    box.innerHTML = '<div class="muted" style="padding:14px;text-align:center;">无匹配结果</div>';
+    return;
+  }
+  box.innerHTML = '';
+  for (const item of list.slice(0, 150)) {
+    const card = document.createElement('div');
+    const isActive = state.activePreviewId && (
+      item.primaryId === state.activePreviewId ||
+      item.entities.some(e => e.id === state.activePreviewId) ||
+      item.parts.some(p => p.id === state.activePreviewId)
+    );
+    card.className = 'res-card' + (isActive ? ' active' : '');
+
+    const title = document.createElement('div');
+    title.className = 'res-title';
+    title.textContent = item.title;
+    title.onclick = () => {
+      if (item.profileName) resolveAndPreviewProfile(item.profileName);
+      else if (item.primaryId) previewId(item.primaryId);
+    };
+    card.appendChild(title);
+
+    if (item.sub) {
+      const sub = document.createElement('div');
+      sub.className = 'res-sub';
+      sub.textContent = item.sub;
+      card.appendChild(sub);
+    }
+
+    const chips = document.createElement('div');
+    chips.className = 'chip-row';
+    for (const e of item.entities.slice(0, 6)) chips.appendChild(makeIdChip(e.id, e.label, 'ent'));
+    for (const p of item.parts.slice(0, 6)) chips.appendChild(makeIdChip(p.id, p.label, 'part'));
+    if (chips.childNodes.length) card.appendChild(chips);
+
+    box.appendChild(card);
+  }
+}
+
+function makeIdChip(id, label, kind) {
+  const wrap = document.createElement('span');
+  wrap.className = `id-chip ${kind}`;
+  const go = document.createElement('button');
+  go.className = 'go';
+  go.textContent = label;
+  go.title = `点击在中间预览 ${id} 的 3D 模型与组件`;
+  go.onclick = () => previewId(id);
+  const add = document.createElement('button');
+  add.className = 'addq';
+  add.textContent = '+';
+  add.title = `将 ${id} 加入右侧打包队列`;
+  add.onclick = (ev) => { ev.stopPropagation(); addToQueue(id); };
+  wrap.appendChild(go);
+  wrap.appendChild(add);
+  return wrap;
+}
+
+// ===== Pack Queue & History =====
+function addToQueue(id) {
+  if (!id || state.queue.includes(id)) return;
+  state.queue.push(id);
+  renderQueue();
+  updateCliPreview();
+}
+function removeFromQueue(id) {
+  state.queue = state.queue.filter(x => x !== id);
+  renderQueue();
+  updateCliPreview();
+}
+function clearQueue() {
+  state.queue = [];
+  renderQueue();
+  updateCliPreview();
+}
+function addCurrentToQueue() {
+  if (state.activePreviewId) addToQueue(state.activePreviewId);
+}
+function renderQueue() {
+  $('queueCount').textContent = state.queue.length;
+  $('btnQuickPack').disabled = state.queue.length === 0 || state.taskRunning;
+  const box = $('queueChips');
+  if (!state.queue.length) {
+    box.innerHTML = '<span class="muted">在左侧或预览区点「+」将实体/部件加入队列</span>';
+    return;
+  }
+  box.innerHTML = '';
+  for (const id of state.queue) {
+    const c = document.createElement('span');
+    c.className = 'q-chip';
+    const s = document.createElement('span');
+    s.textContent = id;
+    s.onclick = () => previewId(id);
+    const x = document.createElement('button');
+    x.textContent = '×';
+    x.onclick = () => removeFromQueue(id);
+    c.appendChild(s);
+    c.appendChild(x);
+    box.appendChild(c);
+  }
+}
+
+function pushHistory(id) {
+  state.history = [id, ...state.history.filter(x => x !== id)].slice(0, 8);
+  const box = $('historyChips');
+  box.innerHTML = '';
+  for (const h of state.history) {
+    const b = document.createElement('button');
+    b.className = 'btn sm mono';
+    b.textContent = h;
+    b.onclick = () => previewId(h);
+    box.appendChild(b);
+  }
+}
+
+// ===== WebGL 3D Viewer & Staged Progress Bar =====
 let gl = null, glProg = null, glMeshes = [], glBounds = { center: [0,0,0], radius: 1 };
 let cam = { yaw: 0.65, pitch: 0.35, dist: 3.0, pan: [0,0,0] };
 let dragMode = null, lastMouse = [0,0];
-
-function openPreview(id) {
-  $('pv_id').value = id;
-  switchTab('preview');
-  loadPreview();
-}
-
-function sendPreviewToPack() {
-  const id = $('pv_id').value.trim();
-  if (!id) return;
-  $('p_roots').value = id;
-  $('p_profileSelect').value = '';
-  switchTab('pack');
-  updatePreview();
-}
+let pvAbortCtrl = null, pvTimer = null;
 
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -1128,7 +1468,11 @@ function b64ToBytes(b64) {
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
   return arr;
 }
-
+function fmtBytes(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
 function initWebGL() {
   if (gl) return true;
   const canvas = $('glCanvas');
@@ -1136,36 +1480,19 @@ function initWebGL() {
   if (!gl) return false;
   if (gl instanceof WebGLRenderingContext) gl.getExtension('OES_element_index_uint');
 
-  const vsSrc = `
-    attribute vec3 aPos;
-    attribute vec3 aNorm;
-    uniform mat4 uMvp;
-    varying vec3 vNorm;
-    void main() {
-      vNorm = aNorm;
-      gl_Position = uMvp * vec4(aPos, 1.0);
-    }`;
-  const fsSrc = `
-    precision mediump float;
-    varying vec3 vNorm;
-    uniform vec3 uColor;
+  const vsSrc = `attribute vec3 aPos; attribute vec3 aNorm; uniform mat4 uMvp; varying vec3 vNorm;
+    void main() { vNorm = aNorm; gl_Position = uMvp * vec4(aPos, 1.0); }`;
+  const fsSrc = `precision mediump float; varying vec3 vNorm; uniform vec3 uColor;
     void main() {
       vec3 n = normalize(vNorm);
       vec3 l1 = normalize(vec3(0.6, 0.9, 0.7));
       vec3 l2 = normalize(vec3(-0.7, -0.3, -0.5));
       float d1 = max(dot(n, l1), 0.0);
       float d2 = max(dot(n, l2), 0.0) * 0.35;
-      float hemi = 0.22 + 0.12 * n.y;
-      vec3 col = uColor * (hemi + d1 * 0.78 + d2);
-      gl_FragColor = vec4(col, 1.0);
+      float hemi = 0.24 + 0.12 * n.z;
+      gl_FragColor = vec4(uColor * (hemi + d1 * 0.76 + d2), 1.0);
     }`;
-
-  const compile = (type, src) => {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    return s;
-  };
+  const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
   glProg = gl.createProgram();
   gl.attachShader(glProg, compile(gl.VERTEX_SHADER, vsSrc));
   gl.attachShader(glProg, compile(gl.FRAGMENT_SHADER, fsSrc));
@@ -1173,10 +1500,7 @@ function initWebGL() {
   gl.enable(gl.DEPTH_TEST);
 
   canvas.addEventListener('contextmenu', e => e.preventDefault());
-  canvas.addEventListener('mousedown', e => {
-    dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
-    lastMouse = [e.clientX, e.clientY];
-  });
+  canvas.addEventListener('mousedown', e => { dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit'; lastMouse = [e.clientX, e.clientY]; });
   window.addEventListener('mouseup', () => { dragMode = null; });
   window.addEventListener('mousemove', e => {
     if (!dragMode) return;
@@ -1196,10 +1520,10 @@ function initWebGL() {
   });
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    cam.dist *= e.deltaY > 0 ? 1.12 : 0.89;
-    cam.dist = Math.max(0.05, Math.min(5000, cam.dist));
+    cam.dist = Math.max(0.05, Math.min(5000, cam.dist * (e.deltaY > 0 ? 1.12 : 0.89)));
     glRender();
   }, { passive: false });
+  window.addEventListener('resize', () => glRender());
   return true;
 }
 
@@ -1221,54 +1545,42 @@ function mat4LookAt(eye, ctr, up) {
   l = Math.hypot(...x) || 1; x[0]/=l; x[1]/=l; x[2]/=l;
   const y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2], z[0]*x[1]-z[1]*x[0]];
   return new Float32Array([
-    x[0], y[0], z[0], 0,
-    x[1], y[1], z[1], 0,
-    x[2], y[2], z[2], 0,
+    x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0,
     -(x[0]*eye[0]+x[1]*eye[1]+x[2]*eye[2]),
     -(y[0]*eye[0]+y[1]*eye[1]+y[2]*eye[2]),
-    -(z[0]*eye[0]+z[1]*eye[1]+z[2]*eye[2]),
-    1
+    -(z[0]*eye[0]+z[1]*eye[1]+z[2]*eye[2]), 1
   ]);
 }
-
 function glResetView() {
-  cam.yaw = 0.65;
-  cam.pitch = 0.35;
-  cam.dist = Math.max(0.2, glBounds.radius * 2.5);
+  cam.yaw = 0.65; cam.pitch = 0.35;
+  cam.dist = Math.max(0.2, glBounds.radius * 2.4);
   cam.pan = [0, 0, 0];
   glRender();
 }
-
 const PART_PALETTE = [
-  [0.55,0.78,0.92], [0.92,0.72,0.48], [0.58,0.85,0.65], [0.85,0.60,0.78],
-  [0.90,0.86,0.52], [0.62,0.70,0.94], [0.90,0.58,0.58], [0.56,0.86,0.84]
+  [0.55,0.78,0.92],[0.92,0.72,0.48],[0.58,0.85,0.65],[0.85,0.60,0.78],
+  [0.90,0.86,0.52],[0.62,0.70,0.94],[0.90,0.58,0.58],[0.56,0.86,0.84]
 ];
-
 function glRender() {
   if (!gl || !glProg) return;
   const canvas = $('glCanvas');
   const dpr = window.devicePixelRatio || 1;
-  const w = Math.max(300, Math.floor(canvas.clientWidth * dpr));
+  const w = Math.max(200, Math.floor(canvas.clientWidth * dpr));
   const h = Math.max(200, Math.floor(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   gl.viewport(0, 0, w, h);
   gl.clearColor(0.04, 0.06, 0.09, 1.0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  if (glMeshes.length === 0) return;
+  if (!glMeshes.length) return;
 
-  const ctr = [
-    glBounds.center[0] + cam.pan[0],
-    glBounds.center[1] + cam.pan[1],
-    glBounds.center[2] + cam.pan[2]
-  ];
+  const ctr = [glBounds.center[0]+cam.pan[0], glBounds.center[1]+cam.pan[1], glBounds.center[2]+cam.pan[2]];
   const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
-  const eye = [ctr[0] + cam.dist * cp * cy, ctr[1] + cam.dist * cp * sy, ctr[2] + cam.dist * sp];
-
-  const proj = mat4Persp(0.85, w / h, Math.max(0.01, glBounds.radius * 0.005), Math.max(100, glBounds.radius * 80));
-  const view = mat4LookAt(eye, ctr, [0, 0, 1]);
-  const mvp = mat4Mul(proj, view);
-
+  const eye = [ctr[0]+cam.dist*cp*cy, ctr[1]+cam.dist*cp*sy, ctr[2]+cam.dist*sp];
+  const mvp = mat4Mul(
+    mat4Persp(0.85, w / h, Math.max(0.01, glBounds.radius * 0.005), Math.max(100, glBounds.radius * 80)),
+    mat4LookAt(eye, ctr, [0, 0, 1])
+  );
   gl.useProgram(glProg);
   gl.uniformMatrix4fv(gl.getUniformLocation(glProg, 'uMvp'), false, mvp);
   const locPos = gl.getAttribLocation(glProg, 'aPos');
@@ -1281,42 +1593,26 @@ function glRender() {
   for (let i = 0; i < glMeshes.length; i++) {
     const m = glMeshes[i];
     if (!m.visible || (hideDef && m.hiddenByDefault)) continue;
-    const col = colorParts ? PART_PALETTE[i % PART_PALETTE.length] : [0.76, 0.82, 0.88];
-    gl.uniform3fv(locCol, col);
-    gl.bindBuffer(gl.ARRAY_BUFFER, m.vboPos);
-    gl.enableVertexAttribArray(locPos);
-    gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, m.vboNorm);
-    gl.enableVertexAttribArray(locNorm);
-    gl.vertexAttribPointer(locNorm, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform3fv(locCol, colorParts ? PART_PALETTE[i % PART_PALETTE.length] : [0.76,0.82,0.88]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vboPos); gl.enableVertexAttribArray(locPos); gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vboNorm); gl.enableVertexAttribArray(locNorm); gl.vertexAttribPointer(locNorm, 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
     gl.drawElements(wire ? gl.LINES : gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
   }
 }
 
-let pvAbortCtrl = null;
-let pvTimer = null;
-
 function setPreviewProgress(pct, stageText, subText) {
-  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-  $('pv_barFill').style.width = clamped + '%';
-  $('pv_pct').textContent = clamped + '%';
+  const c = Math.max(0, Math.min(100, Math.round(pct)));
+  $('pv_barFill').style.width = c + '%';
+  $('pv_pct').textContent = c + '%';
   if (stageText !== undefined) $('pv_stageText').textContent = stageText;
   if (subText !== undefined) $('pv_subText').textContent = subText;
-  $('pv_status').textContent = `${stageText ?? $('pv_stageText').textContent} (${clamped}%)`;
-}
-
-function fmtBytes(n) {
-  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
-  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
-  return n + ' B';
+  $('pv_status').textContent = `${stageText ?? $('pv_stageText').textContent} (${c}%)`;
 }
 
 async function readJsonWithProgress(resp, onProgress) {
   const total = Number(resp.headers.get('Content-Length') || 0);
-  if (!resp.body || !resp.body.getReader) {
-    return await resp.json();
-  }
+  if (!resp.body || !resp.body.getReader) return await resp.json();
   const reader = resp.body.getReader();
   const chunks = [];
   let loaded = 0;
@@ -1329,38 +1625,43 @@ async function readJsonWithProgress(resp, onProgress) {
   }
   const merged = new Uint8Array(loaded);
   let off = 0;
-  for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+  for (const ch of chunks) { merged.set(ch, off); off += ch.byteLength; }
   return JSON.parse(new TextDecoder().decode(merged));
 }
 
+function previewId(id) {
+  $('pv_id').value = id;
+  if (state.centerView !== 'viewer') switchCenter('viewer');
+  loadPreview();
+}
+
 async function loadPreview() {
-  if (!isLiveServer) {
-    $('pv_status').textContent = '需通过 chiralpacker ui 本地服务启用预览';
-    return;
-  }
+  saveSettings();
   const id = $('pv_id').value.trim();
   const gd = $('g_gameDir').value.trim();
-  if (!id) { $('pv_status').textContent = '请输入对象坐标（如 499:478）'; return; }
+  if (!id) { $('pv_status').textContent = '请输入对象坐标'; return; }
 
-  // Cancel any previous in-flight preview request
+  state.activePreviewId = id;
+  $('inspIdBadge').textContent = id;
+  $('btnPreviewQueue').disabled = false;
+  pushHistory(id);
+  renderExplorerResults();
+
   if (pvAbortCtrl) pvAbortCtrl.abort();
   if (pvTimer) { clearInterval(pvTimer); pvTimer = null; }
   const ctrl = new AbortController();
   pvAbortCtrl = ctrl;
 
   const t0 = performance.now();
-  let curPct = 5;
-  let entityDone = false;
-  let meshHeaderArrived = false;
+  let curPct = 5, entityDone = false, meshHeaderArrived = false;
   const elapsedStr = () => ((performance.now() - t0) / 1000).toFixed(1) + 's';
 
   $('btnPreviewLoad').disabled = true;
-  $('btnPreviewLoad').textContent = '⏳ 加载中…';
+  $('btnPreviewLoad').textContent = '⏳';
   $('pv_spinner').style.display = '';
   $('glOverlay').classList.add('show');
-  setPreviewProgress(curPct, `正在读取 ${id}…`, '连接本地服务并扫描对象依赖 · 0.0s');
+  setPreviewProgress(curPct, `正在读取 ${id}…`, '复用已挂载游戏实例 · 0.0s');
 
-  // Smoothly creep progress while waiting on backend I/O so user sees live feedback
   pvTimer = setInterval(() => {
     if (ctrl.signal.aborted) return;
     const cap = !entityDone ? 35 : (!meshHeaderArrived ? 72 : curPct);
@@ -1370,13 +1671,12 @@ async function loadPreview() {
       $('pv_pct').textContent = Math.round(curPct) + '%';
     }
     const baseSub = !entityDone
-      ? `正在读取游戏包对象 ${id}`
+      ? `正在读取实体结构 ${id}`
       : (!meshHeaderArrived ? '实体已就绪，正在后台解包 LOD0 网格流…' : null);
     if (baseSub) $('pv_subText').textContent = `${baseSub} · ${elapsedStr()}`;
   }, 150);
 
   const qs = `id=${encodeURIComponent(id)}&gameDir=${encodeURIComponent(gd)}`;
-
   try {
     const entPromise = fetch('/api/preview/entity?' + qs, { signal: ctrl.signal }).then(async r => {
       if (!r.ok) throw new Error(await r.text());
@@ -1384,32 +1684,29 @@ async function loadPreview() {
       if (ctrl.signal.aborted) return ent;
       entityDone = true;
 
-      // 1. Render Entity metadata immediately without waiting for 3D mesh
-      $('btnPreviewToPack').disabled = false;
       $('pv_summary').innerHTML =
         `<span class="pv-stat">类型: <b>${ent.type_name}</b></span>` +
-        `<span class="pv-stat">组件数: <b>${ent.component_count}</b></span>` +
-        `<span class="pv-stat">部件数: <b>${(ent.model_parts || []).length}</b></span>` +
-        (ent.constant_update ? `<span class="pv-stat">ConstantUpdate: <b>${ent.constant_update}</b></span>` : '') +
-        ((ent.art_parts_data_ids || []).length ? `<span class="pv-stat">ArtPartsData: ${ent.art_parts_data_ids.map(x => `<span class="pv-link" onclick="openPreview('${x}')">${x}</span>`).join(', ')}</span>` : '');
+        `<span class="pv-stat">组件: <b>${ent.component_count}</b></span>` +
+        `<span class="pv-stat">部件: <b>${(ent.model_parts || []).length}</b></span>` +
+        ((ent.art_parts_data_ids || []).length ? `<span class="pv-stat">ArtData: ${ent.art_parts_data_ids.map(x => `<span class="pv-link" onclick="previewId('${x}')">${x}</span>`).join(', ')}</span>` : '');
 
-      $('pv_compCount').textContent = (ent.components || []).length;
-      const cl = $('pv_compList');
-      cl.innerHTML = (ent.components || []).length
-        ? ent.components.map(c => `<div class="pv-row"><span>${c.type_name}</span><span class="pv-link" onclick="openPreview('${c.id}')">${c.id}</span></div>`).join('')
-        : '<span class="hint">（无 EntityComponentResources）</span>';
+      const comps = ent.components || [];
+      $('pv_compCount').textContent = comps.length;
+      $('insp-comps').innerHTML = comps.length
+        ? comps.map(c => `<div class="pv-row"><span>${c.type_name}</span><span class="pv-link" onclick="previewId('${c.id}')">${c.id}</span></div>`).join('')
+        : '<div class="muted">（无组件）</div>';
 
-      $('pv_partCount').textContent = (ent.model_parts || []).length;
-      const pl = $('pv_partList');
-      pl.innerHTML = (ent.model_parts || []).length
-        ? ent.model_parts.map(p => `<div class="pv-row"><span>${(p.primary_names || []).slice(0,2).join(', ') || '(unnamed)'}${p.is_hide_by_default ? ' [隐藏]' : ''}</span><span><span class="pv-link" onclick="openPreview('${p.part_id}')">👁 ${p.part_id}</span></span></div>`).join('')
-        : '<span class="hint">（未发现 ModelPartResource）</span>';
+      const parts = ent.model_parts || [];
+      $('pv_partCount').textContent = parts.length;
+      $('insp-parts').innerHTML = parts.length
+        ? parts.map(p => `<div class="pv-row"><span>${(p.primary_names || []).slice(0,2).join(', ') || '(unnamed)'}${p.is_hide_by_default ? ' [隐藏]' : ''}</span><span class="row"><span class="pv-link" onclick="previewId('${p.part_id}')">👁 ${p.part_id}</span><button class="btn sm" onclick="addToQueue('${p.part_id}')">+</button></span></div>`).join('')
+        : '<div class="muted">（未发现 ModelPartResource）</div>';
 
       $('pv_rawJson').textContent = ent.raw_json || '';
 
       if (!meshHeaderArrived) {
         curPct = Math.max(curPct, 40);
-        setPreviewProgress(curPct, '实体结构已加载，正在解析 3D 模型…', `${ent.type_name} · ${(ent.model_parts || []).length} 个部件 · ${elapsedStr()}`);
+        setPreviewProgress(curPct, '实体结构已加载，正在解析 3D 模型…', `${ent.type_name} · ${parts.length} 个部件 · ${elapsedStr()}`);
       }
       return ent;
     });
@@ -1419,12 +1716,12 @@ async function loadPreview() {
       meshHeaderArrived = true;
       if (!ctrl.signal.aborted) {
         curPct = Math.max(curPct, 45);
-        setPreviewProgress(curPct, '正在传输 3D 网格数据…', `开始接收网格缓冲 · ${elapsedStr()}`);
+        setPreviewProgress(curPct, '正在传输 3D 网格数据…', `开始接收缓冲 · ${elapsedStr()}`);
       }
       return await readJsonWithProgress(r, (loaded, total) => {
         if (ctrl.signal.aborted) return;
         if (total > 0) {
-          curPct = 45 + (loaded / total) * 37; // 45% -> 82%
+          curPct = 45 + (loaded / total) * 37;
           setPreviewProgress(curPct, '正在传输 3D 网格数据…', `${fmtBytes(loaded)} / ${fmtBytes(total)} · ${elapsedStr()}`);
         } else {
           curPct = Math.min(80, Math.max(curPct, 55));
@@ -1436,18 +1733,15 @@ async function loadPreview() {
     const [ent, mesh] = await Promise.all([entPromise, meshPromise]);
     if (ctrl.signal.aborted) return;
 
-    // 2. Upload 3D mesh to WebGL
     if (mesh && initWebGL()) {
-      for (const old of glMeshes) {
-        gl.deleteBuffer(old.vboPos); gl.deleteBuffer(old.vboNorm); gl.deleteBuffer(old.ibo);
-      }
+      for (const old of glMeshes) { gl.deleteBuffer(old.vboPos); gl.deleteBuffer(old.vboNorm); gl.deleteBuffer(old.ibo); }
       glMeshes = [];
       const parts = mesh.parts || [];
-      for (let idxP = 0; idxP < parts.length; idxP++) {
-        const part = parts[idxP];
-        if (parts.length > 0 && (idxP === 0 || idxP === parts.length - 1 || idxP % 4 === 0)) {
-          curPct = 82 + ((idxP + 1) / parts.length) * 16; // 82% -> 98%
-          setPreviewProgress(curPct, '正在上传 WebGL 缓冲…', `网格 ${idxP + 1} / ${parts.length} · ${elapsedStr()}`);
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (parts.length > 0 && (i === 0 || i === parts.length - 1 || i % 4 === 0)) {
+          curPct = 82 + ((i + 1) / parts.length) * 16;
+          setPreviewProgress(curPct, '正在上传 WebGL 缓冲…', `网格 ${i + 1} / ${parts.length} · ${elapsedStr()}`);
         }
         const pos = new Float32Array(b64ToBytes(part.positions_base64).buffer);
         const norm = new Float32Array(b64ToBytes(part.normals_base64).buffer);
@@ -1462,31 +1756,244 @@ async function loadPreview() {
       glBounds.radius = Math.max(0.05, Math.hypot(bMax[0]-bMin[0], bMax[1]-bMin[1], bMax[2]-bMin[2]) / 2);
       glResetView();
 
-      $('gl_stats').textContent = `${mesh.total_parts} 网格 · ${mesh.total_vertices.toLocaleString()} 顶点 · ${mesh.total_triangles.toLocaleString()} 三角面`;
-      const ml = $('pv_meshList');
-      ml.innerHTML = glMeshes.length
-        ? glMeshes.map((m, i) => `<div class="pv-row"><label class="chk" style="font-size:12px;"><input type="checkbox" checked onchange="glMeshes[${i}].visible=this.checked;glRender();" /> ${m.name}</label><span class="hint">${m.tris} tris</span></div>`).join('')
-        : '<span class="hint">此对象下未找到可渲染的 LOD0 网格</span>';
+      $('pv_meshCount').textContent = glMeshes.length;
+      $('gl_stats').textContent = glMeshes.length
+        ? `${mesh.total_parts} 网格 · ${mesh.total_vertices.toLocaleString()} 顶点 · ${mesh.total_triangles.toLocaleString()} 三角面`
+        : '此对象下未找到可渲染的 LOD0 网格';
+      $('pv_meshList').innerHTML = glMeshes.length
+        ? glMeshes.map((m, i) => `<label class="chk" style="font-size:11.5px;font-family:var(--mono);"><input type="checkbox" checked onchange="glMeshes[${i}].visible=this.checked;glRender();" /> ${m.name} <span class="muted">(${m.tris})</span></label>`).join('')
+        : '<span class="muted">此对象下未找到可渲染的 LOD0 网格</span>';
     }
 
-    setPreviewProgress(100, '加载完成', `${ent.type_name} · ${glMeshes.length} 个网格 · 耗时 ${elapsedStr()}`);
-    $('pv_status').textContent = `预览完成 (${ent.type_name} · ${elapsedStr()})`;
-    setTimeout(() => {
-      if (pvAbortCtrl === ctrl) $('glOverlay').classList.remove('show');
-    }, 240);
+    setPreviewProgress(100, '加载完成', `${ent.type_name} · ${glMeshes.length} 个网格 · ${elapsedStr()}`);
+    $('pv_status').textContent = `${ent.type_name} · ${elapsedStr()}`;
+    setTimeout(() => { if (pvAbortCtrl === ctrl) $('glOverlay').classList.remove('show'); }, 220);
   } catch (e) {
     if (e.name === 'AbortError') return;
     $('pv_spinner').style.display = 'none';
     setPreviewProgress(0, '加载失败', e.message);
-    $('pv_status').textContent = '预览失败: ' + e.message;
+    $('pv_status').textContent = '失败: ' + e.message;
   } finally {
     if (pvAbortCtrl === ctrl) {
       if (pvTimer) { clearInterval(pvTimer); pvTimer = null; }
       $('btnPreviewLoad').disabled = false;
-      $('btnPreviewLoad').textContent = '🔍 加载预览 + 3D 模型';
+      $('btnPreviewLoad').textContent = '🔍 加载';
     }
   }
 }
+
+// ===== Streaming Tasks (In-Process Pack / Crawl / Dump / Setup-Tools) =====
+function appendLog(line, cls = '', alsoPack = false) {
+  for (const id of (alsoPack ? ['mainConsole', 'packConsole'] : ['mainConsole'])) {
+    const el = $(id);
+    const d = document.createElement('div');
+    if (cls) d.className = cls;
+    d.textContent = line;
+    el.appendChild(d);
+    el.scrollTop = el.scrollHeight;
+  }
+}
+function clearLogs() {
+  $('mainConsole').innerHTML = '';
+  $('packConsole').innerHTML = '';
+}
+function setTaskRunning(running, label = '') {
+  state.taskRunning = running;
+  $('btnStartPack').disabled = running;
+  $('btnStopPack').disabled = !running;
+  $('btnStopLog').disabled = !running;
+  $('btnQuickPack').disabled = running || state.queue.length === 0;
+  $('globalTaskStatus').textContent = running ? (label || '运行中…') : '空闲';
+  $('logBadge').textContent = running ? '●' : '';
+  $('logBadge').style.color = running ? 'var(--ok)' : '';
+}
+
+async function runStreamPost(endpoint, payload, label, alsoPack = false, onCustom = null) {
+  if (state.taskRunning) return;
+  saveSettings();
+  if (alsoPack) $('packConsole').innerHTML = '';
+  setTaskRunning(true, label);
+  if (alsoPack) $('packStatus').textContent = label + '…';
+  appendLog(`=== ${label} (${endpoint}) ===`, 'log-sys', alsoPack);
+
+  const ctrl = new AbortController();
+  state.taskAbort = ctrl;
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal
+    });
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const p of parts) {
+        const line = p.replace(/^data:\s?/, '');
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line);
+          if (ev.type === 'stdout') appendLog(ev.text, '', alsoPack);
+          else if (ev.type === 'stderr') appendLog(ev.text, 'log-err', alsoPack);
+          else if (ev.type === 'exit') {
+            const ok = ev.code === 0;
+            appendLog(`[完成，退出码 ${ev.code}]`, ok ? 'log-ok' : 'log-err', alsoPack);
+            if (alsoPack) $('packStatus').textContent = ok ? '打包完成 ✓' : `失败 (code ${ev.code})`;
+          } else if (onCustom) {
+            onCustom(ev);
+          }
+        } catch {
+          appendLog(line, '', alsoPack);
+        }
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') appendLog('[连接错误] ' + e.message, 'log-err', alsoPack);
+  } finally {
+    state.taskAbort = null;
+    setTaskRunning(false);
+  }
+}
+
+async function stopTask() {
+  try { await fetch('/api/stop', { method: 'POST' }); } catch {}
+  state.taskAbort?.abort();
+  setTaskRunning(false);
+}
+
+function collectPackRoots() {
+  const extra = $('p_roots').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+  return [...new Set([...state.queue, ...extra])];
+}
+
+function buildPackPayload() {
+  return {
+    gameDir: $('g_gameDir').value.trim(),
+    toolsDir: $('g_toolsDir').value.trim(),
+    profile: $('p_profile').value.trim(),
+    roots: collectPackRoots(),
+    outDir: $('p_out').value.trim() || 'out',
+    bundleName: $('p_name').value.trim(),
+    sharedDir: $('p_sharedDir').value.trim(),
+    noShared: $('p_noShared').checked,
+    wwiserCache: $('p_wwiserCache').value.trim(),
+    audioVariants: $('p_audioVariants').value,
+    randomSamples: Number($('p_randomSamples').value || 3),
+    allLods: $('p_allLods').checked,
+    noPng: $('p_noPng').checked,
+    noAudio: $('p_noAudio').checked,
+    noAnimations: $('p_noAnim').checked,
+    noExeAnalysis: $('p_noExe').checked,
+    keepRawEdge: $('p_keepEdge').checked,
+    exportHaptics: $('p_haptics').checked,
+    exportAudioLayers: $('p_audioLayers').checked,
+    excludeCommonPaint: $('p_excludePaint').checked,
+    flipNormalY: $('p_flipNormalY').checked
+  };
+}
+
+function updateCliPreview() {
+  const p = buildPackPayload();
+  const a = ['chiralpacker', 'pack'];
+  if (p.gameDir) a.push('--game-dir', `"${p.gameDir}"`);
+  if (p.profile) a.push('--profile', p.profile);
+  for (const r of p.roots) a.push('--root', r);
+  if (p.outDir) a.push('--out', p.outDir);
+  if (p.bundleName) a.push('--name', p.bundleName);
+  if (p.noShared) a.push('--no-shared');
+  else if (p.sharedDir) a.push('--shared-dir', p.sharedDir);
+  if (p.allLods) a.push('--all-lods');
+  if (p.noPng) a.push('--no-png');
+  if (p.excludeCommonPaint) a.push('--exclude-common-paint');
+  if (p.flipNormalY) a.push('--flip-normal-y');
+  if (p.noAnimations) a.push('--no-animations');
+  if (p.noAudio) a.push('--no-audio');
+  if (p.noExeAnalysis) a.push('--no-exe-analysis');
+  $('cliPreview').textContent = a.join(' ');
+}
+document.querySelectorAll('#view-pack input, #view-pack select').forEach(el => {
+  el.addEventListener('input', updateCliPreview);
+  el.addEventListener('change', updateCliPreview);
+});
+
+function startPack() {
+  const payload = buildPackPayload();
+  if (!payload.profile && payload.roots.length === 0) {
+    $('packStatus').textContent = '请先在左侧添加至少一个 Root 到打包队列，或选择 Profile';
+    return;
+  }
+  runStreamPost('/api/pack', payload, `打包 ${payload.bundleName || payload.profile || payload.roots[0]}`, true);
+}
+
+function quickPackQueue() {
+  switchCenter('pack');
+  startPack();
+}
+
+function startCrawl() {
+  const extra = $('c_roots').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+  const roots = extra.length ? extra : [...state.queue];
+  if (!roots.length) { appendLog('请填写 Crawl Root 或先加入打包队列', 'log-err'); return; }
+  switchCenter('logs');
+  runStreamPost('/api/crawl', {
+    gameDir: $('g_gameDir').value.trim(),
+    roots,
+    maxDepth: Number($('c_maxDepth').value || 16),
+    outFile: $('c_out').value.trim()
+  }, `Crawl ${roots.join(',')}`, false, ev => {
+    if (ev.type === 'crawl_result' && ev.data) {
+      const box = $('crawlStatsBox');
+      box.innerHTML = `<span class="pv-stat">总节点: <b>${ev.data.total_nodes}</b></span>` +
+        `<span class="pv-stat">涉及组: <b>${ev.data.groups}</b></span>` +
+        Object.entries(ev.data.categories || {}).map(([k,v]) => `<span class="pv-stat">${k}: <b>${v}</b></span>`).join('');
+    }
+  });
+}
+
+function startDump() {
+  const ids = $('d_ids').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+  const uuids = $('d_uuids').value.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+  if (!ids.length && !uuids.length) { appendLog('请填写要 Dump 的坐标或 UUID', 'log-err'); return; }
+  switchCenter('logs');
+  runStreamPost('/api/dump', {
+    gameDir: $('g_gameDir').value.trim(),
+    ids,
+    uuids,
+    outDir: $('d_out').value.trim() || 'out/dump'
+  }, `Dump ${ids.length} 对象`);
+}
+
+async function runDoctor() {
+  saveSettings();
+  $('docStatus').textContent = '检查中…';
+  try {
+    const qs = new URLSearchParams({ gameDir: $('g_gameDir').value.trim(), toolsDir: $('g_toolsDir').value.trim() });
+    const r = await fetch('/api/doctor?' + qs.toString());
+    if (!r.ok) throw new Error(await r.text());
+    const rep = await r.json();
+    $('doctorBox').innerHTML = (rep.checks || []).map(c => {
+      const cls = c.status === 'OK' ? 'doc-ok' : (c.status.includes('MISSING') ? 'doc-err' : 'doc-warn');
+      return `<div class="doc-row"><span class="${cls}">[${c.status}]</span><span>${c.name}</span><span class="muted">${c.detail}${c.path ? ' · ' + c.path : ''}</span></div>`;
+    }).join('');
+    $('docStatus').textContent = rep.core_ready ? '核心环境就绪 ✓' : '缺少必要项';
+  } catch (e) {
+    $('docStatus').textContent = '检查失败: ' + e.message;
+  }
+}
+
+function runSetupTools() {
+  closeSettings();
+  switchCenter('logs');
+  runStreamPost('/api/setup-tools', { toolsDir: $('g_toolsDir').value.trim(), force: false }, '安装外部工具 (setup-tools)');
+}
+
+init();
 </script>
 </body>
 </html>

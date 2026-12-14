@@ -41,7 +41,8 @@ public static class AudioExporter
         string outputRoot,
         AudioExportOptions? options = null,
         Action<string>? log = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        WwiseBankIndexer? preloadedBankIndexer = null)
     {
         options ??= new AudioExportOptions();
 
@@ -128,7 +129,7 @@ public static class AudioExporter
         }
 
         // 2. Index all WwiseBankResources (for Event -> Bank, Bus -> AudioDevice, DIDX/DATA WEM extraction)
-        var bankIndexer = WwiseBankIndexer.LoadAllBanks(game, log, ct);
+        var bankIndexer = preloadedBankIndexer ?? WwiseBankIndexer.LoadAllBanks(game, log, ct);
         var targetEventIds = eventMeta.Keys.ToHashSet();
 
         // 3. Acquire wwiser .txtp files (cache OR scoped on-demand on just the hit 1-3 banks)

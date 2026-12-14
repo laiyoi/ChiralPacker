@@ -468,7 +468,7 @@ internal static class Program
         return 0;
     }
 
-    private static bool TryExtractObjectUuid(TypedObject obj, out Guid guid)
+    internal static bool TryExtractObjectUuid(TypedObject obj, out Guid guid)
     {
         if (obj["ObjectUUID"] is TypedObject uuidObj)
         {
@@ -641,78 +641,150 @@ internal static class Program
         Console.WriteLine($"Opening DS2 game: {gameDir}");
         using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
 
-        var roots = ResolveRoots(game, rootArgs, profile, Console.WriteLine);
+        return ExecutePackInProcess(
+            game,
+            gameDir,
+            tools,
+            new PackInProcessRequest(
+                Roots: rootArgs,
+                Profile: profile,
+                OutDir: outDir,
+                BundleName: bundleName,
+                SharedDir: sharedDir,
+                NoShared: noShared,
+                WwiserCacheDir: wwiserCache,
+                AudioVariants: audioVariants,
+                RandomSamples: randomSamples,
+                AllLods: allLods,
+                NoPng: noPng,
+                NoAudio: noAudio,
+                NoAnimations: noAnimations,
+                NoExeAnalysis: noExeAnalysis,
+                KeepRawEdge: keepRawEdge,
+                ExportHaptics: exportHaptics,
+                ExportAudioLayers: exportAudioLayers,
+                ExcludeCommonPaint: excludeCommonPaint,
+                FlipNormalY: flipNormalY),
+            log: Console.WriteLine,
+            preloadedBankIndexer: null,
+            ct: CancellationToken.None);
+    }
+
+    internal sealed record PackInProcessRequest(
+        IReadOnlyList<string> Roots,
+        EntityProfile? Profile,
+        string? OutDir,
+        string? BundleName,
+        string? SharedDir,
+        bool NoShared,
+        string? WwiserCacheDir,
+        string AudioVariants,
+        int RandomSamples,
+        bool AllLods,
+        bool NoPng,
+        bool NoAudio,
+        bool NoAnimations,
+        bool NoExeAnalysis,
+        bool KeepRawEdge,
+        bool ExportHaptics,
+        bool ExportAudioLayers,
+        bool ExcludeCommonPaint,
+        bool FlipNormalY);
+
+    internal static int ExecutePackInProcess(
+        DecimaGame game,
+        string gameDir,
+        ResolvedTools tools,
+        PackInProcessRequest req,
+        Action<string>? log,
+        ChiralPacker.Core.Formats.Wwise.WwiseBankIndexer? preloadedBankIndexer,
+        CancellationToken ct)
+    {
+        var roots = ResolveRoots(game, req.Roots, req.Profile, log);
         if (roots.Count == 0)
             throw new ArgumentException("Specify at least one --root <g:i> or --profile <name|path>.");
 
-        bundleName ??= profile?.Name ?? $"entity_{roots[0].GroupId}_{roots[0].ObjectIndex}";
-        var outRoot = Path.GetFullPath(outDir ?? "out");
+        var bundleName = string.IsNullOrWhiteSpace(req.BundleName)
+            ? (req.Profile?.Name ?? $"entity_{roots[0].GroupId}_{roots[0].ObjectIndex}")
+            : req.BundleName;
+        var outRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(req.OutDir) ? "out" : req.OutDir);
         var targetRoot = Path.Combine(outRoot, bundleName);
-        if (!noShared && string.IsNullOrWhiteSpace(sharedDir))
+        var sharedDir = req.SharedDir;
+        if (!req.NoShared && string.IsNullOrWhiteSpace(sharedDir))
             sharedDir = Path.Combine(outRoot, "_shared");
-        else if (noShared)
+        else if (req.NoShared)
             sharedDir = null;
         Directory.CreateDirectory(targetRoot);
 
-        Console.WriteLine($"=== Step 1: Crawling {roots.Count} root(s) -> {targetRoot} ===");
-        var crawl = EntityCrawler.Crawl(game, roots, new CrawlOptions(), Console.WriteLine);
+        ct.ThrowIfCancellationRequested();
+        log?.Invoke($"=== Step 1: Crawling {roots.Count} root(s) -> {targetRoot} ===");
+        var crawl = EntityCrawler.Crawl(game, roots, new CrawlOptions(), log, ct);
         PackerJson.WriteFile(Path.Combine(targetRoot, "crawl_summary.json"), crawl);
 
-        Console.WriteLine("=== Step 2: Exporting raw root entity JSONs, component logic & material reverse-refs ===");
+        ct.ThrowIfCancellationRequested();
+        log?.Invoke("=== Step 2: Exporting raw root entity JSONs, component logic & material reverse-refs ===");
         var rawEntDir = Path.Combine(targetRoot, "raw_entity_json");
         Directory.CreateDirectory(rawEntDir);
         foreach (var r in roots)
         {
+            ct.ThrowIfCancellationRequested();
             var obj = game.ReadObject(r, readSubgroups: false);
             var file = Path.Combine(rawEntDir, $"{obj.Type.Name}_{r.GroupId}_{r.ObjectIndex}.json");
             File.WriteAllText(file, JsonExporter.Export(obj), PackerJson.Utf8NoBom);
         }
-        var logicRes = EntityLogicExporter.Export(game, crawl, targetRoot, Console.WriteLine);
+        var logicRes = EntityLogicExporter.Export(game, crawl, targetRoot, log, ct);
 
-        Console.WriteLine($"=== Step 3: Exporting packed DDS + PackingInfo-unpacked PNGs (normal Z=reconstruct{(flipNormalY ? ", flipY" : "")}{(excludeCommonPaint ? ", exclude-common-paint" : "")}{(sharedDir is not null ? $", shared={sharedDir}" : "")}) & materials.json ===");
+        ct.ThrowIfCancellationRequested();
+        log?.Invoke($"=== Step 3: Exporting packed DDS + PackingInfo-unpacked PNGs (normal Z=reconstruct{(req.FlipNormalY ? ", flipY" : "")}{(req.ExcludeCommonPaint ? ", exclude-common-paint" : "")}{(sharedDir is not null ? $", shared={sharedDir}" : "")}) & materials.json ===");
         var texMat = TextureMaterialExporter.Export(game, crawl, targetRoot, new TextureExportOptions
         {
-            ExportPng = !noPng,
-            FlipNormalY = flipNormalY,
+            ExportPng = !req.NoPng,
+            FlipNormalY = req.FlipNormalY,
             SharedDir = sharedDir,
-            ExcludeCommonPaint = excludeCommonPaint
-        }, Console.WriteLine);
+            ExcludeCommonPaint = req.ExcludeCommonPaint
+        }, log, ct);
 
-        Console.WriteLine("=== Step 4: Exporting native .cast model & skeleton ===");
-        var model = ModelExporter.Export(game, crawl, texMat, targetRoot, bundleName, allLods: allLods, meshToPartName: logicRes.MeshIdToPartName, Console.WriteLine);
+        ct.ThrowIfCancellationRequested();
+        log?.Invoke("=== Step 4: Exporting native .cast model & skeleton ===");
+        var model = ModelExporter.Export(game, crawl, texMat, targetRoot, bundleName, allLods: req.AllLods, meshToPartName: logicRes.MeshIdToPartName, log, ct);
 
-        Console.WriteLine("=== Step 4.5: Exporting VFX/Particle configs, RenderEffects & curves -> fx/ ===");
-        var fxRes = FxExporter.Export(game, crawl, texMat, targetRoot, Console.WriteLine);
+        ct.ThrowIfCancellationRequested();
+        log?.Invoke("=== Step 4.5: Exporting VFX/Particle configs, RenderEffects & curves -> fx/ ===");
+        var fxRes = FxExporter.Export(game, crawl, texMat, targetRoot, log, ct);
 
         AnimationExportResult? animRes = null;
-        if (!noAnimations)
+        if (!req.NoAnimations)
         {
-            Console.WriteLine("=== Step 5: Exporting animations, events & EdgeAnim clips ===");
-            animRes = AnimationExporter.Export(game, crawl, tools, targetRoot, keepRawEdge: keepRawEdge, Console.WriteLine);
+            ct.ThrowIfCancellationRequested();
+            log?.Invoke("=== Step 5: Exporting animations, events & EdgeAnim clips ===");
+            animRes = AnimationExporter.Export(game, crawl, tools, targetRoot, keepRawEdge: req.KeepRawEdge, log, ct);
         }
 
         AudioExportResult? audioRes = null;
-        if (!noAudio)
+        if (!req.NoAudio)
         {
-            Console.WriteLine($"=== Step 6: Exporting audio closure (wwiser + bus haptic filter + vgmstream, random_samples={randomSamples}) ===");
+            ct.ThrowIfCancellationRequested();
+            log?.Invoke($"=== Step 6: Exporting audio closure (wwiser + bus haptic filter + vgmstream, random_samples={req.RandomSamples}) ===");
             audioRes = AudioExporter.Export(game, crawl, tools, targetRoot, new AudioExportOptions
             {
-                WwiserCacheDir = wwiserCache,
-                VariantMode = audioVariants,
-                RandomSamples = randomSamples,
-                ExportHaptics = exportHaptics,
-                ExportAudioLayers = exportAudioLayers
-            }, Console.WriteLine);
+                WwiserCacheDir = req.WwiserCacheDir,
+                VariantMode = req.AudioVariants,
+                RandomSamples = req.RandomSamples,
+                ExportHaptics = req.ExportHaptics,
+                ExportAudioLayers = req.ExportAudioLayers
+            }, log, ct, preloadedBankIndexer);
         }
 
         StateMachineExportResult? stateRes = null;
-        if (!noExeAnalysis)
+        if (!req.NoExeAnalysis)
         {
-            Console.WriteLine("=== Step 7: Analyzing native DS2.exe components, event-label Xrefs & state machines ===");
-            stateRes = StateMachineExporter.Export(gameDir, profile, logicRes.ComponentTypeNames, animRes?.DiscoveredEventLabels, targetRoot, Console.WriteLine);
+            ct.ThrowIfCancellationRequested();
+            log?.Invoke("=== Step 7: Analyzing native DS2.exe components, event-label Xrefs & state machines ===");
+            stateRes = StateMachineExporter.Export(gameDir, req.Profile, logicRes.ComponentTypeNames, animRes?.DiscoveredEventLabels, targetRoot, log);
         }
 
-        Console.WriteLine("=== Step 8: Writing SHA-256 manifest.json ===");
+        ct.ThrowIfCancellationRequested();
+        log?.Invoke("=== Step 8: Writing SHA-256 manifest.json ===");
         var manifestCount = ManifestBuilder.WriteManifest(
             targetRoot,
             bundleName,
@@ -729,17 +801,17 @@ internal static class Program
                 state_machine = stateRes
             });
 
-        Console.WriteLine();
-        Console.WriteLine($"Pack complete -> {targetRoot} ({manifestCount} files hashed in manifest.json)");
-        Console.WriteLine($"  Model      : {model.CastPath ?? "(none)"} ({model.MeshesExported} meshes, {model.BonesExported} bones, {model.MaterialsLinked} materials)");
-        Console.WriteLine($"  Textures   : {texMat.DdsExported} DDS, {texMat.PngExported} PNG ({texMat.FailedTextures} failed/skipped)");
-        Console.WriteLine($"  FX & Curves: {fxRes.ParticleAndLightConfigs} configs, {fxRes.RenderEffectsExported} RenderEffects, {fxRes.CurvesAndGradientsExported} curves, {fxRes.FxTexturesLinked} FX textures");
+        log?.Invoke("");
+        log?.Invoke($"Pack complete -> {targetRoot} ({manifestCount} files hashed in manifest.json)");
+        log?.Invoke($"  Model      : {model.CastPath ?? "(none)"} ({model.MeshesExported} meshes, {model.BonesExported} bones, {model.MaterialsLinked} materials)");
+        log?.Invoke($"  Textures   : {texMat.DdsExported} DDS, {texMat.PngExported} PNG ({texMat.FailedTextures} failed/skipped)");
+        log?.Invoke($"  FX & Curves: {fxRes.ParticleAndLightConfigs} configs, {fxRes.RenderEffectsExported} RenderEffects, {fxRes.CurvesAndGradientsExported} curves, {fxRes.FxTexturesLinked} FX textures");
         if (animRes is not null)
-            Console.WriteLine($"  Animations : {animRes.TotalAnimations} clips ({animRes.SmdConverted} SMD, {animRes.RawEdgeSaved} raw EdgeAnim)");
+            log?.Invoke($"  Animations : {animRes.TotalAnimations} clips ({animRes.SmdConverted} SMD, {animRes.RawEdgeSaved} raw EdgeAnim)");
         if (audioRes is not null)
-            Console.WriteLine($"  Audio      : {audioRes.EventsFound} events, {audioRes.UniqueWemsExported} WEMs, {audioRes.PortableTxtpsExported} TXTPs, {audioRes.EventWavsRendered} WAVs ({audioRes.HapticWemsDetected} haptic stripped)");
+            log?.Invoke($"  Audio      : {audioRes.EventsFound} events, {audioRes.UniqueWemsExported} WEMs, {audioRes.PortableTxtpsExported} TXTPs, {audioRes.EventWavsRendered} WAVs ({audioRes.HapticWemsDetected} haptic stripped)");
         if (stateRes is not null)
-            Console.WriteLine($"  NativeExe  : {stateRes.Status} ({stateRes.NativeComponentsDiscovered} C++ comps, {stateRes.EventLabelXrefsFound} event xrefs, {stateRes.StatesExtracted} profile states)");
+            log?.Invoke($"  NativeExe  : {stateRes.Status} ({stateRes.NativeComponentsDiscovered} C++ comps, {stateRes.EventLabelXrefsFound} event xrefs, {stateRes.StatesExtracted} profile states)");
 
         return 0;
     }
@@ -771,7 +843,7 @@ internal static class Program
         return roots;
     }
 
-    private static ObjectId ParseObjectId(string text)
+    internal static ObjectId ParseObjectId(string text)
     {
         var parts = text.Split(':');
         if (parts.Length != 2 || !int.TryParse(parts[0], out var g) || !int.TryParse(parts[1], out var idx))
