@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using CastNet;
+using CastNet.Nodes;
 using ChiralPacker.Core.Crawling;
-using ChiralPacker.Core.Formats.Cast;
 using ChiralPacker.Core.Streaming;
 using OdradekSharp.Ds2;
 using OdradekSharp.Rtti;
@@ -108,12 +110,12 @@ public static class ModelExporter
             return new ModelExportResult(null, 0, 0, 0, 0, warnings);
         }
 
-        // Build Cast root
-        var root = new CastNode(CastNode.IdRoot);
-        var meta = root.AddChild(CastNode.IdMetadata);
-        meta.SetString("a", "ChiralPacker");
-        meta.SetString("s", "ChiralPacker (Decima DS2)");
-        meta.SetString("up", "y");
+        // Build Cast root via Cast.NET
+        var root = new RootNode();
+        var meta = root.AddNode<MetadataNode>();
+        meta.Author = "ChiralPacker";
+        meta.Software = "ChiralPacker (Decima DS2)";
+        meta.UpAxis = "z";
 
         // Group mesh jobs by SkeletonId so meshes sharing a skeleton live under one Cast Model node
         var modelsExported = 0;
@@ -124,14 +126,14 @@ public static class ModelExporter
         foreach (var skelGroup in jobs.GroupBy(j => j.SkeletonId))
         {
             ct.ThrowIfCancellationRequested();
-            var modelNode = root.AddChild(CastNode.IdModel);
+            var modelNode = root.AddNode<ModelNode>();
             var skelId = skelGroup.Key;
-            modelNode.SetString("n", skelId.HasValue
+            modelNode.Name = skelId.HasValue
                 ? $"{bundleName}_skel_{skelId.Value.GroupId}_{skelId.Value.ObjectIndex}"
-                : $"{bundleName}_static");
-            modelNode.SetVec3("p", Vector3.Zero);
-            modelNode.SetVec4("r", new Vector4(0, 0, 0, 1));
-            modelNode.SetVec3("s", Vector3.One);
+                : $"{bundleName}_static";
+            modelNode.Position = Vector3.Zero;
+            modelNode.Rotation = Quaternion.Identity;
+            modelNode.Scale = Vector3.One;
             modelsExported++;
 
             if (skelId.HasValue && loaded.TryGetValue(skelId.Value, out var skelObj))
@@ -139,7 +141,7 @@ public static class ModelExporter
                 bonesExported += BuildSkeletonNode(modelNode, skelObj, warnings);
             }
 
-            var materialHashes = new Dictionary<string, ulong>();
+            var materialNodes = new Dictionary<string, MaterialNode>();
             foreach (var job in skelGroup)
             {
                 ct.ThrowIfCancellationRequested();
@@ -164,8 +166,8 @@ public static class ModelExporter
 
                     try
                     {
-                        var meshNode = modelNode.AddChild(CastNode.IdMesh);
-                        meshNode.SetString("n", $"{job.Name}_p{pi}");
+                        var meshNode = modelNode.AddNode<MeshNode>();
+                        meshNode.Name = $"{job.Name}_p{pi}";
 
                         var startIndex = Convert.ToInt32(primObj["StartIndex"] ?? 0);
                         var endIndex = Convert.ToInt32(primObj["EndIndex"] ?? 0);
@@ -176,13 +178,13 @@ public static class ModelExporter
                         if (pi < job.ShadingGroupIds.Count)
                         {
                             var sgKey = job.ShadingGroupIds[pi].ToString();
-                            if (!materialHashes.TryGetValue(sgKey, out var matHash))
+                            if (!materialNodes.TryGetValue(sgKey, out var matNode))
                             {
-                                matHash = CreateMaterialNode(modelNode, sgKey, texMatResult);
-                                materialHashes[sgKey] = matHash;
+                                matNode = CreateMaterialNode(modelNode, sgKey, texMatResult);
+                                materialNodes[sgKey] = matNode;
                                 materialsLinked++;
                             }
-                            meshNode.SetUInt64("m", matHash);
+                            meshNode.Material = matNode;
                         }
 
                         meshesExported++;
@@ -196,28 +198,28 @@ public static class ModelExporter
         }
 
         var castPath = Path.Combine(outputRoot, "model", $"{bundleName}.cast");
-        CastFileWriter.Write(castPath, root);
+        var castDir = Path.GetDirectoryName(castPath);
+        if (!string.IsNullOrEmpty(castDir)) Directory.CreateDirectory(castDir);
+        CastWriter.Save(castPath, root);
         var relPath = Path.GetRelativePath(outputRoot, castPath).Replace('\\', '/');
 
         log?.Invoke($"Model exported -> {relPath} ({modelsExported} models, {meshesExported} meshes, {bonesExported} bones, {materialsLinked} materials)");
         return new ModelExportResult(relPath, modelsExported, meshesExported, bonesExported, materialsLinked, warnings);
     }
 
-    private static ulong CreateMaterialNode(CastNode modelNode, string sgKey, TextureMaterialExportResult texMatResult)
+    private static MaterialNode CreateMaterialNode(ModelNode modelNode, string sgKey, TextureMaterialExportResult texMatResult)
     {
-        var matNode = modelNode.AddChild(CastNode.IdMaterial);
+        var matNode = modelNode.AddNode<MaterialNode>();
         if (texMatResult.MaterialsByShadingGroupId.TryGetValue(sgKey, out var matRec))
         {
-            matNode.SetString("n", matRec.Name);
-            matNode.SetString("t", "pbr");
+            matNode.Name = matRec.Name;
+            matNode.Type = "pbr";
 
             // Attach unpacked semantic PBR texture file nodes directly
             void AttachSlot(string castProp, string? relPath)
             {
                 if (string.IsNullOrEmpty(relPath)) return;
-                var fileNode = matNode.AddChild(CastNode.IdFile);
-                fileNode.SetString("p", "../" + relPath);
-                matNode.SetUInt64(castProp, fileNode.Hash);
+                matNode.SetSlot(castProp, new FileNode { Path = "../" + relPath });
             }
 
             AttachSlot("albedo", matRec.PbrSlots.GetValueOrDefault("Color"));
@@ -228,13 +230,13 @@ public static class ModelExporter
         }
         else
         {
-            matNode.SetString("n", $"Material_{sgKey.Replace(':', '_')}");
-            matNode.SetString("t", "pbr");
+            matNode.Name = $"Material_{sgKey.Replace(':', '_')}";
+            matNode.Type = "pbr";
         }
-        return matNode.Hash;
+        return matNode;
     }
 
-    private static int BuildSkeletonNode(CastNode modelNode, TypedObject skelObj, List<string> warnings)
+    private static int BuildSkeletonNode(ModelNode modelNode, TypedObject skelObj, List<string> warnings)
     {
         var joints = skelObj.GetList("Joints");
         var edgeBytes = skelObj["EdgeAnimSkeleton"] as byte[];
@@ -255,7 +257,7 @@ public static class ModelExporter
         var offsetBasePose = BinaryPrimitives.ReadInt32LittleEndian(edgeBytes.AsSpan(24, 4));
         var poseStart = offsetBasePose + 24;
 
-        var skelNode = modelNode.AddChild(CastNode.IdSkeleton);
+        var skelNode = modelNode.AddNode<SkeletonNode>();
         var count = Math.Min(joints.Count, numJoints);
 
         for (var i = 0; i < count; i++)
@@ -264,10 +266,9 @@ public static class ModelExporter
             var name = jObj.Get<string>("Name") ?? $"bone_{i}";
             var parentIndex = Convert.ToInt32(jObj["ParentIndex"] ?? -1);
 
-            var boneNode = skelNode.AddChild(CastNode.IdBone);
-            boneNode.SetString("n", name);
-            if (parentIndex >= 0)
-                boneNode.SetUInt32("p", (uint)parentIndex);
+            var boneNode = skelNode.AddNode<BoneNode>();
+            boneNode.Name = name;
+            boneNode.ParentIndex = parentIndex;
 
             var off = poseStart + i * 48;
             if (off + 48 <= edgeBytes.Length)
@@ -283,18 +284,19 @@ public static class ModelExporter
                 var sy = BinaryPrimitives.ReadSingleLittleEndian(edgeBytes.AsSpan(off + 36, 4));
                 var sz = BinaryPrimitives.ReadSingleLittleEndian(edgeBytes.AsSpan(off + 40, 4));
 
-                boneNode.SetVec3("lp", new Vector3(tx, ty, tz));
-                boneNode.SetVec4("lr", new Vector4(rx, ry, rz, rw));
-                boneNode.SetVec3("s", new Vector3(sx, sy, sz));
+                boneNode.LocalPosition = new Vector3(tx, ty, tz);
+                boneNode.LocalRotation = new Quaternion(rx, ry, rz, rw);
+                boneNode.Scale = new Vector3(sx, sy, sz);
             }
             else
             {
-                boneNode.SetVec3("lp", Vector3.Zero);
-                boneNode.SetVec4("lr", new Vector4(0, 0, 0, 1));
-                boneNode.SetVec3("s", Vector3.One);
+                boneNode.LocalPosition = Vector3.Zero;
+                boneNode.LocalRotation = Quaternion.Identity;
+                boneNode.Scale = Vector3.One;
             }
         }
 
+        try { skelNode.CalculateWorldTransforms(); } catch { }
         return count;
     }
 
@@ -302,7 +304,7 @@ public static class ModelExporter
         TypedObject vaObj,
         byte[] streamBytes,
         ref int streamPos,
-        CastNode meshNode,
+        MeshNode meshNode,
         List<string> warnings)
     {
         var count = Convert.ToInt32(vaObj["Count"] ?? 0);
@@ -343,13 +345,16 @@ public static class ModelExporter
                 switch (semantic)
                 {
                     case "Pos":
-                        meshNode.SetVec3Array("vp", ReadFloatComponents(view, count, stride, offset, storage, comps, 3));
+                        meshNode.Positions = CastArrayProperty.Create<Vector3>(
+                            MemoryMarshal.Cast<float, Vector3>(ReadFloatComponents(view, count, stride, offset, storage, comps, 3)));
                         break;
                     case "Normal":
-                        meshNode.SetVec3Array("vn", ReadFloatComponents(view, count, stride, offset, storage, comps, 3));
+                        meshNode.Normals = CastArrayProperty.Create<Vector3>(
+                            MemoryMarshal.Cast<float, Vector3>(ReadFloatComponents(view, count, stride, offset, storage, comps, 3)));
                         break;
                     case "Tangent":
-                        meshNode.SetVec3Array("vt", ReadFloatComponents(view, count, stride, offset, storage, comps, 3));
+                        meshNode.Tangents = CastArrayProperty.Create<Vector3>(
+                            MemoryMarshal.Cast<float, Vector3>(ReadFloatComponents(view, count, stride, offset, storage, comps, 3)));
                         break;
                     case "UV0" or "UV1" or "UV2" or "UV3" or "UV4" or "UV5" or "UV6":
                         var uvs = ReadFloatComponents(view, count, stride, offset, storage, comps, 2);
@@ -372,16 +377,14 @@ public static class ModelExporter
 
         if (uvLayers.Count > 0)
         {
-            meshNode.SetUInt32("ul", (uint)uvLayers.Count);
             for (var i = 0; i < uvLayers.Count; i++)
-                meshNode.SetVec2Array($"u{i}", uvLayers[i]);
+                meshNode.SetUVLayer(i, CastArrayProperty.Create<Vector2>(MemoryMarshal.Cast<float, Vector2>(uvLayers[i])));
         }
 
         if (colorLayers.Count > 0)
         {
-            meshNode.SetUInt32("cl", (uint)colorLayers.Count);
             for (var i = 0; i < colorLayers.Count; i++)
-                meshNode.SetUInt32Array($"c{i}", colorLayers[i]);
+                meshNode.SetColorLayer(i, CastArrayProperty.Create<uint>(colorLayers[i]));
         }
 
         if (boneStreams.Count > 0 && weightStreams.Count > 0)
@@ -409,9 +412,9 @@ public static class ModelExporter
                             mergedWeights[dstB + written++] = data[v * c + k];
                     }
                 }
-                meshNode.SetUInt32("mi", (uint)maxInf);
-                meshNode.SetUInt16Array("wb", mergedBones);
-                meshNode.SetFloatArray("wv", mergedWeights);
+                meshNode.MaximumWeightInfluence = maxInf;
+                meshNode.WeightBones = CastArrayProperty.CreateIndices<ushort>(mergedBones);
+                meshNode.WeightValues = CastArrayProperty.Create<float>(mergedWeights);
             }
         }
     }
@@ -422,7 +425,7 @@ public static class ModelExporter
         ref int streamPos,
         int startIndex,
         int endIndex,
-        CastNode meshNode)
+        MeshNode meshNode)
     {
         var totalCount = Convert.ToInt32(iaObj["Count"] ?? 0);
         var fmt = StreamingPayloadResolver.EnumName(iaObj["Format"]);
@@ -455,7 +458,7 @@ public static class ModelExporter
                 ? BinaryPrimitives.ReadUInt32LittleEndian(view.Slice(off, 4))
                 : BinaryPrimitives.ReadUInt16LittleEndian(view.Slice(off, 2));
         }
-        meshNode.SetUInt32Array("f", indices);
+        meshNode.Faces = CastArrayProperty.CreateIndices<uint>(indices);
     }
 
     internal static bool TryExtractPreviewPrimitive(
