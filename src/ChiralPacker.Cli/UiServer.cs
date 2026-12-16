@@ -21,6 +21,9 @@ internal static class UiServer
     private static DecimaGame? _cachedGame;
     private static string? _cachedGameDir;
     private static WwiseBankIndexer? _cachedBankIndexer;
+    private static readonly Dictionary<int, IReadOnlyList<TypedObject>> _previewGroupCache = [];
+    private static readonly LinkedList<int> _previewGroupLru = new();
+    private const int PreviewGroupCacheLimit = 10;
     private static int _mountCount;
     private static CancellationTokenSource? _activeTaskCts;
 
@@ -428,17 +431,19 @@ internal static class UiServer
                 lock (GameLock)
                 {
                     var game = GetOrOpenGame(gd);
+                    TrimPreviewGroupCache();
                     if (path == "/api/preview/entity")
                     {
-                        var info = EntityPreviewService.InspectEntity(game, oid);
+                        var info = EntityPreviewService.InspectEntity(game, oid, _previewGroupCache);
                         payload = JsonSerializer.SerializeToUtf8Bytes(info, SnakeJson);
                     }
                     else
                     {
                         var maxMeshes = ParseInt(req.QueryString["maxMeshes"], 96, 1, 256);
-                        var mesh = EntityPreviewService.Extract3DPreview(game, oid, maxMeshes);
+                        var mesh = EntityPreviewService.Extract3DPreview(game, oid, maxMeshes, _previewGroupCache);
                         payload = JsonSerializer.SerializeToUtf8Bytes(mesh, SnakeJson);
                     }
+                    TrimPreviewGroupCache();
                 }
 
                 res.ContentType = "application/json; charset=utf-8";
@@ -723,11 +728,27 @@ internal static class UiServer
 
         _cachedGame?.Dispose();
         _cachedBankIndexer = null;
+        _previewGroupCache.Clear();
+        _previewGroupLru.Clear();
         var tools = ToolLocator.Resolve();
         _cachedGame = DecimaGame.Open(full, tools.TypesJson, tools.ExtensionsJson);
         _cachedGameDir = full;
         _mountCount++;
         return _cachedGame;
+    }
+
+    private static void TrimPreviewGroupCache()
+    {
+        foreach (var gid in _previewGroupCache.Keys)
+        {
+            if (!_previewGroupLru.Contains(gid))
+                _previewGroupLru.AddLast(gid);
+        }
+        while (_previewGroupCache.Count > PreviewGroupCacheLimit && _previewGroupLru.First is { } oldest)
+        {
+            _previewGroupLru.RemoveFirst();
+            _previewGroupCache.Remove(oldest.Value);
+        }
     }
 
     private static string ResolveGameDir(string? requested, string defaultGameDir)

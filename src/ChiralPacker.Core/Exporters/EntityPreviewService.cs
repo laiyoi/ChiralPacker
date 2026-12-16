@@ -52,23 +52,43 @@ public sealed record Model3DPreview(
 /// </summary>
 public static class EntityPreviewService
 {
-    public static EntityPreviewInfo InspectEntity(DecimaGame game, ObjectId rootId)
+    private static string? TryGetTypeName(DecimaGame game, ObjectId id)
     {
-        var groupCache = new Dictionary<int, IReadOnlyList<TypedObject>>();
+        if (!game.Graph.TryGroup(id.GroupId, out var grp)) return null;
+        var valid = Math.Min(game.ValidObjectCount(id.GroupId), grp.Types.Count);
+        return (id.ObjectIndex >= 0 && id.ObjectIndex < valid) ? grp.Types[id.ObjectIndex].Name : null;
+    }
 
-        TypedObject? ReadObj(ObjectId id)
+    private static TypedObject? ReadObjCached(
+        DecimaGame game,
+        ObjectId id,
+        Dictionary<int, IReadOnlyList<TypedObject>> groupCache)
+    {
+        if (!game.Graph.TryGroup(id.GroupId, out _)) return null;
+        if (!groupCache.TryGetValue(id.GroupId, out var objs))
         {
-            if (!game.Graph.TryGroup(id.GroupId, out _)) return null;
-            if (!groupCache.TryGetValue(id.GroupId, out var objs))
-            {
-                objs = game.ReadGroup(id.GroupId, readSubgroups: false);
-                groupCache[id.GroupId] = objs;
-            }
-            var valid = Math.Min(game.ValidObjectCount(id.GroupId), objs.Count);
-            return (id.ObjectIndex >= 0 && id.ObjectIndex < valid) ? objs[id.ObjectIndex] : null;
+            objs = game.ReadGroup(id.GroupId, readSubgroups: false);
+            groupCache[id.GroupId] = objs;
         }
+        var valid = Math.Min(game.ValidObjectCount(id.GroupId), objs.Count);
+        return (id.ObjectIndex >= 0 && id.ObjectIndex < valid) ? objs[id.ObjectIndex] : null;
+    }
 
-        var rootObj = ReadObj(rootId)
+    private static bool IsModelBearingType(string tName) =>
+        tName.EndsWith("EntityResource", StringComparison.Ordinal) ||
+        tName.Contains("ModelResource", StringComparison.Ordinal) ||
+        tName.Contains("ArtParts", StringComparison.Ordinal) ||
+        tName.Contains("SkinnedModel", StringComparison.Ordinal) ||
+        tName.Contains("ModelPartResource", StringComparison.Ordinal) ||
+        tName is "LodMeshResource" or "MultiMeshResource" or "RegularSkinnedMeshResource" or "StaticMeshResource";
+
+    public static EntityPreviewInfo InspectEntity(
+        DecimaGame game,
+        ObjectId rootId,
+        Dictionary<int, IReadOnlyList<TypedObject>>? sharedGroupCache = null)
+    {
+        var groupCache = sharedGroupCache ?? new Dictionary<int, IReadOnlyList<TypedObject>>();
+        var rootObj = ReadObjCached(game, rootId, groupCache)
             ?? throw new KeyNotFoundException($"Object {rootId} not found in packfiles.");
 
         var components = new List<PreviewComponentItem>();
@@ -81,14 +101,24 @@ public static class EntityPreviewService
             {
                 if (item is ObjectRef r)
                 {
-                    var co = ReadObj(r.Id);
-                    var ct = co?.Type.Name ?? "(unresolved)";
+                    var ct = TryGetTypeName(game, r.Id) ?? "(unresolved)";
                     components.Add(new PreviewComponentItem(r.Id.ToString(), ct));
-                    if (co is not null)
+                    if (ct == "ArtPartsDataResource")
                     {
-                        if (ct == "ArtPartsDataResource") artPartsDataIds.Add(r.Id.ToString());
-                        if (co["ArtPartsDataResource"] is ObjectRef ap) artPartsDataIds.Add(ap.Id.ToString());
-                        if (co["Skeleton"] is ObjectRef sk) skeletonIds.Add(sk.Id.ToString());
+                        artPartsDataIds.Add(r.Id.ToString());
+                    }
+                    else if (ct.Contains("ArtParts", StringComparison.Ordinal) ||
+                             ct.Contains("Model", StringComparison.Ordinal) ||
+                             ct.Contains("Skinned", StringComparison.Ordinal) ||
+                             ct.Contains("Skeleton", StringComparison.Ordinal) ||
+                             ct.Contains("Render", StringComparison.Ordinal))
+                    {
+                        var co = ReadObjCached(game, r.Id, groupCache);
+                        if (co is not null)
+                        {
+                            if (co["ArtPartsDataResource"] is ObjectRef ap) artPartsDataIds.Add(ap.Id.ToString());
+                            if (co["Skeleton"] is ObjectRef sk) skeletonIds.Add(sk.Id.ToString());
+                        }
                     }
                 }
             }
@@ -98,7 +128,7 @@ public static class EntityPreviewService
             artPartsDataIds.Add(rootId.ToString());
         }
 
-        var parts = ModelPartFinder.ListParts(game, [rootId]);
+        var parts = ModelPartFinder.ListParts(game, [rootId], sharedGroupCache: groupCache);
 
         var rawJson = JsonExporter.Export(rootObj);
         var truncated = false;
@@ -140,42 +170,35 @@ public static class EntityPreviewService
             RawJsonTruncated: truncated);
     }
 
-    public static Model3DPreview Extract3DPreview(DecimaGame game, ObjectId rootId, int maxMeshes = 96)
+    public static Model3DPreview Extract3DPreview(
+        DecimaGame game,
+        ObjectId rootId,
+        int maxMeshes = 96,
+        Dictionary<int, IReadOnlyList<TypedObject>>? sharedGroupCache = null)
     {
         var warnings = new List<string>();
-        var groupCache = new Dictionary<int, IReadOnlyList<TypedObject>>();
+        var groupCache = sharedGroupCache ?? new Dictionary<int, IReadOnlyList<TypedObject>>();
 
-        TypedObject? ReadObj(ObjectId id)
-        {
-            if (!game.Graph.TryGroup(id.GroupId, out _)) return null;
-            if (!groupCache.TryGetValue(id.GroupId, out var objs))
-            {
-                objs = game.ReadGroup(id.GroupId, readSubgroups: false);
-                groupCache[id.GroupId] = objs;
-            }
-            var valid = Math.Min(game.ValidObjectCount(id.GroupId), objs.Count);
-            return (id.ObjectIndex >= 0 && id.ObjectIndex < valid) ? objs[id.ObjectIndex] : null;
-        }
-
-        // Collect LOD0 mesh resources structurally from rootId (skipping LOD1+ and heavy non-model branches)
+        // BFS using O(1) StreamingGraph type pre-filtering + cached ReadGroup(readSubgroups: false).
+        // ReadGroup already collects inline payloads (VertexArray/IndexArray), so NO second ReadGroupFiltered pass is needed!
         var visited = new HashSet<ObjectId> { rootId };
-        var queue = new Queue<(ObjectId Id, int Depth, string? PartId, string? PartLabel, bool Hidden)>();
-        queue.Enqueue((rootId, 0, null, null, false));
+        var queue = new Queue<(ObjectId Id, int Depth, string? PartId, bool Hidden)>();
+        queue.Enqueue((rootId, 0, null, false));
 
-        var meshJobs = new List<(ObjectId MeshId, string? PartId, string? PartLabel, bool Hidden)>();
+        var meshJobs = new List<(ObjectId MeshId, string? PartId, bool Hidden)>();
         var seenMeshes = new HashSet<ObjectId>();
 
         while (queue.Count > 0 && meshJobs.Count < maxMeshes)
         {
-            var (curId, depth, partId, partLabel, hidden) = queue.Dequeue();
-            var obj = ReadObj(curId);
+            var (curId, depth, partId, hidden) = queue.Dequeue();
+            var obj = ReadObjCached(game, curId, groupCache);
             if (obj is null) continue;
             var tName = obj.Type.Name;
 
             if (tName is "RegularSkinnedMeshResource" or "StaticMeshResource")
             {
                 if (seenMeshes.Add(curId))
-                    meshJobs.Add((curId, partId, partLabel, hidden));
+                    meshJobs.Add((curId, partId, hidden));
                 continue;
             }
 
@@ -184,7 +207,7 @@ public static class EntityPreviewService
                 // Only take LOD0 (index 0) for fast crisp preview
                 var runtimeMeshes = obj.GetList("RuntimeMeshes");
                 if (runtimeMeshes.Count > 0 && runtimeMeshes[0] is TypedObject rm && rm["Mesh"] is ObjectRef mr && visited.Add(mr.Id))
-                    queue.Enqueue((mr.Id, depth + 1, partId, partLabel, hidden));
+                    queue.Enqueue((mr.Id, depth + 1, partId, hidden));
                 continue;
             }
 
@@ -194,8 +217,9 @@ public static class EntityPreviewService
                 CollectRefs(obj, mmRefs);
                 foreach (var mr in mmRefs)
                 {
-                    if (visited.Add(mr))
-                        queue.Enqueue((mr, depth + 1, partId, partLabel, hidden));
+                    var mt = TryGetTypeName(game, mr);
+                    if (mt is not null && IsModelBearingType(mt) && visited.Add(mr))
+                        queue.Enqueue((mr, depth + 1, partId, hidden));
                 }
                 continue;
             }
@@ -205,13 +229,13 @@ public static class EntityPreviewService
                 var pHidden = hidden || (obj["IsHideAndDisableDefault"] is true);
                 var pId = curId.ToString();
                 if (obj["MeshResource"] is ObjectRef mr && visited.Add(mr.Id))
-                    queue.Enqueue((mr.Id, depth + 1, pId, partLabel, pHidden));
+                    queue.Enqueue((mr.Id, depth + 1, pId, pHidden));
                 if (obj["ChildModelPartResources"] is IReadOnlyList<object?> children)
                 {
                     foreach (var c in children)
                     {
                         if (c is ObjectRef cr && visited.Add(cr.Id))
-                            queue.Enqueue((cr.Id, depth + 1, pId, partLabel, pHidden));
+                            queue.Enqueue((cr.Id, depth + 1, pId, pHidden));
                     }
                 }
                 continue;
@@ -219,7 +243,6 @@ public static class EntityPreviewService
 
             if (depth >= 8) continue;
 
-            // Only traverse model-bearing structural types
             var follow = depth == 0 ||
                 tName.EndsWith("EntityResource", StringComparison.Ordinal) ||
                 tName.Contains("ModelResource", StringComparison.Ordinal) ||
@@ -232,22 +255,11 @@ public static class EntityPreviewService
             CollectRefs(obj, refs);
             foreach (var r in refs)
             {
-                if (visited.Add(r))
-                    queue.Enqueue((r, depth + 1, partId, partLabel, hidden));
+                var rt = TryGetTypeName(game, r);
+                if (rt is not null && IsModelBearingType(rt) && visited.Add(r))
+                    queue.Enqueue((r, depth + 1, partId, hidden));
             }
         }
-
-        // Also enrich ModelPart labels if we found parts
-        var partNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        try
-        {
-            foreach (var pi in ModelPartFinder.ListParts(game, [rootId]))
-            {
-                if (pi.PrimaryNames.Count > 0)
-                    partNames[pi.PartId] = pi.PrimaryNames[0];
-            }
-        }
-        catch { }
 
         var partsOut = new List<PreviewMeshPart>();
         var min = new Vector3(float.PositiveInfinity);
@@ -255,36 +267,9 @@ public static class EntityPreviewService
         var totalVerts = 0;
         var totalTris = 0;
 
-        // Read primitives, VertexArrays & IndexArrays with collectPayload=true (needed for inline vertex/index buffers)
-        var primNeeded = new HashSet<ObjectId>();
-        foreach (var (meshId, _, _, _) in meshJobs)
+        foreach (var (meshId, partId, hidden) in meshJobs)
         {
-            var meshObj = ReadObj(meshId);
-            if (meshObj is null) continue;
-            var pids = meshObj.Type.Name == "RegularSkinnedMeshResource"
-                ? ExtractRefList(meshObj["Primitives"])
-                : (meshObj.Type.Name == "StaticMeshResource" && meshObj["MeshDescription"] is TypedObject d0 ? ExtractRefList(d0["Primitives"]) : []);
-            foreach (var p in pids)
-            {
-                primNeeded.Add(p);
-                var po = ReadObj(p);
-                if (po?["VertexArray"] is ObjectRef va) primNeeded.Add(va.Id);
-                if (po?["IndexArray"] is ObjectRef ia) primNeeded.Add(ia.Id);
-            }
-        }
-        var payloadObjs = new Dictionary<ObjectId, TypedObject>();
-        foreach (var grp in primNeeded.GroupBy(id => id.GroupId))
-        {
-            var wanted = grp.Select(id => id.ObjectIndex).ToHashSet();
-            var objs = game.ReadGroupFiltered(grp.Key, wanted, readSubgroups: false, collectPayload: true);
-            var valid = Math.Min(game.ValidObjectCount(grp.Key), objs.Count);
-            foreach (var id in grp)
-                if (id.ObjectIndex < valid) payloadObjs[id] = objs[id.ObjectIndex];
-        }
-
-        foreach (var (meshId, partId, _, hidden) in meshJobs)
-        {
-            var meshObj = ReadObj(meshId);
+            var meshObj = ReadObjCached(game, meshId, groupCache);
             if (meshObj is null) continue;
 
             List<ObjectId> primIds;
@@ -306,9 +291,12 @@ public static class EntityPreviewService
 
             for (var pi = 0; pi < primIds.Count; pi++)
             {
-                if (!payloadObjs.TryGetValue(primIds[pi], out var primObj)) continue;
+                var primObj = ReadObjCached(game, primIds[pi], groupCache);
+                if (primObj is null) continue;
                 if (primObj["VertexArray"] is not ObjectRef vaRef || primObj["IndexArray"] is not ObjectRef iaRef) continue;
-                if (!payloadObjs.TryGetValue(vaRef.Id, out var vaObj) || !payloadObjs.TryGetValue(iaRef.Id, out var iaObj)) continue;
+                var vaObj = ReadObjCached(game, vaRef.Id, groupCache);
+                var iaObj = ReadObjCached(game, iaRef.Id, groupCache);
+                if (vaObj is null || iaObj is null) continue;
 
                 var startIdx = Convert.ToInt32(primObj["StartIndex"] ?? 0);
                 var endIdx = Convert.ToInt32(primObj["EndIndex"] ?? 0);
@@ -331,9 +319,7 @@ public static class EntityPreviewService
                     max = Vector3.Max(max, v);
                 }
 
-                var label = partId is not null && partNames.TryGetValue(partId, out var pn)
-                    ? $"{pn} ({partId})_p{pi}"
-                    : (partId is not null ? $"Part_{partId}_p{pi}" : $"{meshId}_p{pi}");
+                var label = partId is not null ? $"Part_{partId}_p{pi}" : $"{meshId}_p{pi}";
 
                 var vCount = pos.Length / 3;
                 var tCount = idx.Length / 3;

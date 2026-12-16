@@ -35,33 +35,60 @@ public static class ModelPartFinder
         "chiral_tar", "tar_", "snow", "damage", "scratch", "noise", "detail_", "default_"
     ];
 
+    private static string? TryGetTypeName(DecimaGame game, ObjectId id)
+    {
+        if (!game.Graph.TryGroup(id.GroupId, out var grp)) return null;
+        var valid = Math.Min(game.ValidObjectCount(id.GroupId), grp.Types.Count);
+        return (id.ObjectIndex >= 0 && id.ObjectIndex < valid) ? grp.Types[id.ObjectIndex].Name : null;
+    }
+
+    private static TypedObject? ReadObjCached(
+        DecimaGame game,
+        ObjectId id,
+        Dictionary<int, IReadOnlyList<TypedObject>> groupCache)
+    {
+        if (!game.Graph.TryGroup(id.GroupId, out _)) return null;
+        if (!groupCache.TryGetValue(id.GroupId, out var objs))
+        {
+            objs = game.ReadGroup(id.GroupId, readSubgroups: false);
+            groupCache[id.GroupId] = objs;
+        }
+        var valid = Math.Min(game.ValidObjectCount(id.GroupId), objs.Count);
+        return (id.ObjectIndex >= 0 && id.ObjectIndex < valid) ? objs[id.ObjectIndex] : null;
+    }
+
+    private static bool IsStructuralContainerType(string tName) =>
+        tName.EndsWith("EntityResource", StringComparison.Ordinal) ||
+        tName.Contains("ModelResource", StringComparison.Ordinal) ||
+        tName.Contains("ArtParts", StringComparison.Ordinal) ||
+        tName.Contains("SkinnedModel", StringComparison.Ordinal) ||
+        tName.Contains("Equipment", StringComparison.Ordinal) ||
+        tName.Contains("Costume", StringComparison.Ordinal) ||
+        tName.Contains("Prefab", StringComparison.Ordinal) ||
+        tName == "ModelPartResource" ||
+        tName.EndsWith("ModelPartResource", StringComparison.Ordinal);
+
+    private static bool IsDownstreamMaterialPathType(string tName) =>
+        tName is not ("Texture" or "VertexArrayResource" or "IndexArrayResource" or "ShaderResource"
+            or "Skeleton" or "SkinnedMeshBoneBoundingBoxes" or "TextureSetPreset" or "TextureSetPresetPacking") &&
+        (tName == "TextureSet" ||
+         tName.Contains("Mesh", StringComparison.Ordinal) ||
+         tName.Contains("Shading", StringComparison.Ordinal) ||
+         tName.Contains("RenderEffect", StringComparison.Ordinal) ||
+         tName.Contains("Material", StringComparison.Ordinal) ||
+         tName.Contains("ModelPart", StringComparison.Ordinal) ||
+         tName.Contains("Texture", StringComparison.Ordinal));
+
     public static List<ModelPartInfo> ListParts(
         DecimaGame game,
         IReadOnlyList<ObjectId> roots,
         string? filterKeyword = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Dictionary<int, IReadOnlyList<TypedObject>>? sharedGroupCache = null)
     {
-        var objCache = new Dictionary<ObjectId, TypedObject?>();
-        var groupCache = new Dictionary<int, IReadOnlyList<TypedObject>>();
+        var groupCache = sharedGroupCache ?? new Dictionary<int, IReadOnlyList<TypedObject>>();
 
-        TypedObject? ReadObj(ObjectId id)
-        {
-            if (objCache.TryGetValue(id, out var cached)) return cached;
-            if (!game.Graph.TryGroup(id.GroupId, out _)) return objCache[id] = null;
-            if (!groupCache.TryGetValue(id.GroupId, out var objs))
-            {
-                objs = game.ReadGroup(id.GroupId, readSubgroups: false);
-                groupCache[id.GroupId] = objs;
-            }
-            var valid = game.ValidObjectCount(id.GroupId);
-            var res = (id.ObjectIndex >= 0 && id.ObjectIndex < valid && id.ObjectIndex < objs.Count)
-                ? objs[id.ObjectIndex]
-                : null;
-            objCache[id] = res;
-            return res;
-        }
-
-        // Phase 1: Lightweight BFS from roots to discover all ModelPartResources
+        // Phase 1: Lightweight BFS using O(1) StreamingGraph type pre-filtering + cached ReadGroup
         var modelPartIds = new List<(ObjectId Id, string Chain)>();
         var seenParts = new HashSet<ObjectId>();
         var visited = new HashSet<ObjectId>();
@@ -76,7 +103,7 @@ public static class ModelPartFinder
         while (queue.Count > 0)
         {
             var (curId, depth, chain) = queue.Dequeue();
-            var obj = ReadObj(curId);
+            var obj = ReadObjCached(game, curId, groupCache);
             if (obj is null) continue;
             var tName = obj.Type.Name;
 
@@ -84,7 +111,6 @@ public static class ModelPartFinder
             {
                 if (seenParts.Add(curId))
                     modelPartIds.Add((curId, chain));
-                // Also follow ChildModelPartResources
                 if (depth < 8 && obj["ChildModelPartResources"] is IReadOnlyList<object?> children)
                 {
                     foreach (var c in children)
@@ -97,36 +123,27 @@ public static class ModelPartFinder
             }
 
             if (depth >= 7) continue;
-
-            // Only traverse structural containers that lead to ModelPartResources
-            var isStructural =
-                tName.EndsWith("EntityResource", StringComparison.Ordinal) ||
-                tName.Contains("ModelResource", StringComparison.Ordinal) ||
-                tName.Contains("ArtParts", StringComparison.Ordinal) ||
-                tName.Contains("SkinnedModel", StringComparison.Ordinal) ||
-                tName.Contains("Equipment", StringComparison.Ordinal) ||
-                tName.Contains("Costume", StringComparison.Ordinal) ||
-                tName.Contains("Prefab", StringComparison.Ordinal);
-
-            if (!isStructural && depth > 0) continue;
+            if (depth > 0 && !IsStructuralContainerType(tName)) continue;
 
             var refs = new HashSet<ObjectId>();
             CollectRefs(obj, refs);
             foreach (var nextId in refs)
             {
-                if (!visited.Add(nextId)) continue;
-                // Quick type check via StreamingGraph metadata before queuing? We read lazily per group.
-                queue.Enqueue((nextId, depth + 1, $"{chain} -> {tName}({nextId})"));
+                var nt = TryGetTypeName(game, nextId);
+                if (nt is not null && IsStructuralContainerType(nt) && visited.Add(nextId))
+                    queue.Enqueue((nextId, depth + 1, $"{chain} -> {tName}({nextId})"));
             }
         }
 
         log?.Invoke($"Discovered {modelPartIds.Count} ModelPartResource(s); resolving downstream TextureSet artist paths...");
 
-        // Phase 2: For each ModelPartResource, walk Mesh -> ShadingGroup -> RenderEffect -> TextureSet
+        // Phase 2: Downstream walk from all discovered ModelPartResources -> TextureSet using cached groups + O(1) type pruning
+        var partToTexPaths = ResolveDownstreamTexturePathsBatched(game, modelPartIds.Select(x => x.Id).ToList(), groupCache);
+
         var results = new List<ModelPartInfo>();
         foreach (var (partId, chain) in modelPartIds)
         {
-            var partObj = ReadObj(partId);
+            var partObj = ReadObjCached(game, partId, groupCache);
             if (partObj is null) continue;
 
             int? nameHash = partObj["NameHash"] switch
@@ -138,7 +155,7 @@ public static class ModelPartFinder
             var hideByDefault = partObj["IsHideAndDisableDefault"] is true;
             var meshId = (partObj["MeshResource"] as ObjectRef)?.Id.ToString();
 
-            var texPaths = ResolveDownstreamTexturePaths(partId, ReadObj);
+            var texPaths = partToTexPaths.GetValueOrDefault(partId) ?? [];
             var primaryNames = ExtractPrimaryNames(texPaths);
 
             if (!string.IsNullOrWhiteSpace(filterKeyword))
@@ -178,22 +195,28 @@ public static class ModelPartFinder
         {
             var gid = scopeGroupId.Value;
             log?.Invoke($"Scanning TextureSet objects in group {gid} for '{keyword}'...");
-            if (game.Graph.TryGroup(gid, out _))
+            if (game.Graph.TryGroup(gid, out var grp))
             {
-                var objs = game.ReadGroup(gid, readSubgroups: false);
-                var valid = Math.Min(game.ValidObjectCount(gid), objs.Count);
+                var valid = Math.Min(game.ValidObjectCount(gid), grp.Types.Count);
+                var wanted = new HashSet<int>();
                 for (var i = 0; i < valid; i++)
+                    if (grp.Types[i].Name == "TextureSet") wanted.Add(i);
+
+                if (wanted.Count > 0)
                 {
-                    var o = objs[i];
-                    if (o.Type.Name != "TextureSet") continue;
-                    var paths = ExtractTextureSetPaths(o)
-                        .Where(p => p.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-                    if (paths.Count > 0)
+                    var objs = game.ReadGroupFiltered(gid, wanted, readSubgroups: false, collectPayload: false);
+                    foreach (var i in wanted.OrderBy(x => x))
                     {
-                        matchedSets.Add((new ObjectId(gid, i), paths));
-                        if (matchedSets.Count >= limit) break;
+                        if (i >= objs.Count) continue;
+                        var paths = ExtractTextureSetPaths(objs[i])
+                            .Where(p => p.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                        if (paths.Count > 0)
+                        {
+                            matchedSets.Add((new ObjectId(gid, i), paths));
+                            if (matchedSets.Count >= limit) break;
+                        }
                     }
                 }
             }
@@ -338,44 +361,66 @@ public static class ModelPartFinder
             OwnerEntityIds: entitiesBySeed[m.SetId].OrderBy(x => x, StringComparer.Ordinal).ToList())).ToList();
     }
 
-    private static List<string> ResolveDownstreamTexturePaths(ObjectId partId, Func<ObjectId, TypedObject?> readObj)
+    private static Dictionary<ObjectId, List<string>> ResolveDownstreamTexturePathsBatched(
+        DecimaGame game,
+        List<ObjectId> partIds,
+        Dictionary<int, IReadOnlyList<TypedObject>> groupCache)
     {
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var visited = new HashSet<ObjectId> { partId };
-        var queue = new Queue<(ObjectId Id, int Depth)>();
-        queue.Enqueue((partId, 0));
+        var pathsByPart = new Dictionary<ObjectId, HashSet<string>>();
+        var visitedByPart = new Dictionary<ObjectId, HashSet<ObjectId>>();
+        var frontier = new Dictionary<ObjectId, HashSet<ObjectId>>(); // nodeId -> set of origin partIds
 
-        while (queue.Count > 0)
+        foreach (var pid in partIds)
         {
-            var (curId, depth) = queue.Dequeue();
-            var obj = readObj(curId);
-            if (obj is null) continue;
-            var tName = obj.Type.Name;
-
-            if (tName == "TextureSet")
-            {
-                foreach (var p in ExtractTextureSetPaths(obj))
-                    paths.Add(p);
-                continue;
-            }
-
-            if (depth >= 5) continue;
-
-            // Skip heavy/non-material branches
-            if (tName is "Texture" or "VertexArrayResource" or "IndexArrayResource" or "ShaderResource"
-                or "Skeleton" or "SkinnedMeshBoneBoundingBoxes" or "TextureSetPreset" or "TextureSetPresetPacking")
-                continue;
-
-            var refs = new HashSet<ObjectId>();
-            CollectRefs(obj, refs);
-            foreach (var nextId in refs)
-            {
-                if (visited.Add(nextId))
-                    queue.Enqueue((nextId, depth + 1));
-            }
+            pathsByPart[pid] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            visitedByPart[pid] = [pid];
+            if (!frontier.TryGetValue(pid, out var set)) frontier[pid] = set = [];
+            set.Add(pid);
         }
 
-        return paths.OrderBy(p => IsCommonOverlay(p) ? 1 : 0).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        for (var depth = 0; depth <= 5 && frontier.Count > 0; depth++)
+        {
+            var nextFrontier = new Dictionary<ObjectId, HashSet<ObjectId>>();
+
+            foreach (var (curId, origins) in frontier)
+            {
+                var obj = ReadObjCached(game, curId, groupCache);
+                if (obj is null) continue;
+                var tName = obj.Type.Name;
+
+                if (tName == "TextureSet")
+                {
+                    var tsPaths = ExtractTextureSetPaths(obj);
+                    foreach (var orig in origins)
+                        foreach (var p in tsPaths)
+                            pathsByPart[orig].Add(p);
+                    continue;
+                }
+
+                if (depth >= 5) continue;
+
+                var refs = new HashSet<ObjectId>();
+                CollectRefs(obj, refs);
+                foreach (var nextId in refs)
+                {
+                    var nt = TryGetTypeName(game, nextId);
+                    if (nt is null || !IsDownstreamMaterialPathType(nt)) continue;
+                    foreach (var orig in origins)
+                    {
+                        if (!visitedByPart[orig].Add(nextId)) continue;
+                        if (!nextFrontier.TryGetValue(nextId, out var nset)) nextFrontier[nextId] = nset = [];
+                        nset.Add(orig);
+                    }
+                }
+            }
+
+            frontier = nextFrontier;
+        }
+
+        var result = new Dictionary<ObjectId, List<string>>();
+        foreach (var (pid, set) in pathsByPart)
+            result[pid] = set.OrderBy(p => IsCommonOverlay(p) ? 1 : 0).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        return result;
     }
 
     private static List<string> ExtractTextureSetPaths(TypedObject texSet)
