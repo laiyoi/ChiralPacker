@@ -397,6 +397,38 @@ internal static class UiServer
                 return;
             }
 
+            if (req.HttpMethod == "GET" && path == "/api/find-owner")
+            {
+                var idStr = req.QueryString["id"]?.Trim() ?? "";
+                if (!TryParseObjectId(idStr, out var oid))
+                    throw new ArgumentException($"无效的对象坐标 '{idStr}'，应为 Group:Index（例如 499:117313）。");
+                var gd = ResolveGameDir(req.QueryString["gameDir"], defaultGameDir);
+                var includeParents = !ParseBool(req.QueryString["noParents"], false);
+                var maxHops = ParseInt(req.QueryString["maxHops"], 6, 1, 12);
+
+                OwnerEntityRankResult rank;
+                int mounts;
+                lock (GameLock)
+                {
+                    var game = GetOrOpenGame(gd);
+                    TrimPreviewGroupCache();
+                    rank = OwnerEntityRanker.FindBestOwnerEntities(game, oid, includeParents, maxHops, sharedGroupCache: _previewGroupCache);
+                    TrimPreviewGroupCache();
+                    mounts = _mountCount;
+                }
+
+                await WriteJsonAsync(res, new
+                {
+                    target_id = rank.TargetId,
+                    target_type = rank.TargetType,
+                    groups_scanned = rank.GroupsScanned,
+                    elapsed_ms = rank.ElapsedMs,
+                    mount_count = mounts,
+                    candidates = rank.Candidates
+                }, SnakeJson);
+                return;
+            }
+
             if (req.HttpMethod == "GET" && path == "/api/profile/resolve")
             {
                 var name = req.QueryString["name"]?.Trim() ?? "";

@@ -761,9 +761,10 @@
       <!-- VIEW 1: 3D Viewer -->
       <section class="center-view active" id="view-viewer">
         <div class="viewer-toolbar">
-          <input id="pv_id" type="text" placeholder="直接输入坐标 (如 499:478、31126:11309)" style="width:210px;" onkeydown="if(event.key==='Enter')loadPreview()" />
+          <input id="pv_id" type="text" placeholder="直接输入坐标 (如 499:478、499:117313)" style="width:210px;" onkeydown="if(event.key==='Enter')loadPreview()" />
           <button class="btn primary" id="btnPreviewLoad" onclick="loadPreview()">🔍 加载</button>
           <button class="btn" id="btnPreviewQueue" onclick="addCurrentToQueue()" disabled>+ 加入打包队列</button>
+          <button class="btn" id="btnFindOwner" onclick="findBestOwnerForCurrent()" disabled title="从当前 ArtData / ModelPart / Mesh 反向查找并评分最适合导出的所属 EntityResource">🎯 反查最佳 Entity</button>
           <span style="flex:1;"></span>
           <button class="btn sm" onclick="glResetView()">重置视角</button>
           <label class="chk"><input type="checkbox" id="gl_wire" onchange="glRender()" /> 线框</label>
@@ -1314,6 +1315,53 @@ function renderProfilesList() {
   renderExplorerResults();
 }
 
+async function findBestOwnerForCurrent() {
+  const id = ($('pv_id').value.trim() || state.activePreviewId);
+  if (!id) return;
+  saveSettings();
+  $('btnFindOwner').disabled = true;
+  $('btnFindOwner').textContent = '⏳ 反查中…';
+  $('expStatus').textContent = `正在为 ${id} 反查并评分所属 EntityResource…`;
+  try {
+    const qs = new URLSearchParams({ id, gameDir: $('g_gameDir').value.trim(), maxHops: '6' });
+    const r = await fetch('/api/find-owner?' + qs.toString());
+    if (!r.ok) throw new Error(await r.text());
+    const data = await r.json();
+    if (data.mount_count > 0) updateMountBadge(true, data.mount_count, $('g_gameDir').value.trim());
+
+    const badgeMap = {
+      recommended: '★ 推荐导出',
+      candidate: '候选实体',
+      minimal_shell: '外观展示壳',
+      caution_giant: '⚠ 超大主实体(慎选)'
+    };
+    state.explorerItems = (data.candidates || []).map(c => {
+      const tag = badgeMap[c.verdict] || c.verdict;
+      const stats = [
+        `${c.component_count}组件`,
+        c.animation_components ? `动画×${c.animation_components}` : '',
+        c.sound_components ? `音效×${c.sound_components}` : '',
+        c.fx_components ? `特效×${c.fx_components}` : '',
+        c.logic_components ? `逻辑×${c.logic_components}` : ''
+      ].filter(Boolean).join(' · ');
+      return {
+        title: `[${tag}] ${c.entity_id} · ${c.entity_type} (得分 ${c.score})`,
+        sub: `${stats}${c.reasons && c.reasons.length ? ' | ' + c.reasons.join('；') : ''}`,
+        primaryId: c.entity_id,
+        entities: [{ id: c.entity_id, label: `${c.is_recommended ? '★ ' : ''}${c.entity_id} (${c.hops}h · ${c.component_count}组件)` }],
+        parts: []
+      };
+    });
+    $('expStatus').textContent = `${data.target_id} (${data.target_type}) → 找到 ${(data.candidates || []).length} 个所属 Entity · ${data.elapsed_ms}ms`;
+    renderExplorerResults();
+  } catch (e) {
+    $('expStatus').textContent = '反查最佳 Entity 失败: ' + e.message;
+  } finally {
+    $('btnFindOwner').disabled = false;
+    $('btnFindOwner').textContent = '🎯 反查最佳 Entity';
+  }
+}
+
 async function resolveAndPreviewProfile(name) {
   $('expStatus').textContent = `正在解析 Profile "${name}"…`;
   try {
@@ -1644,6 +1692,7 @@ async function loadPreview() {
   state.activePreviewId = id;
   $('inspIdBadge').textContent = id;
   $('btnPreviewQueue').disabled = false;
+  $('btnFindOwner').disabled = false;
   pushHistory(id);
   renderExplorerResults();
 

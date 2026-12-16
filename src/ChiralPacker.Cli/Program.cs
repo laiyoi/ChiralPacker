@@ -31,6 +31,7 @@ internal static class Program
                 "find-audio" => RunFindAudio(rest),
                 "list-parts" => RunListParts(rest),
                 "find-part" => RunFindPart(rest),
+                "find-owner" => RunFindOwner(rest),
                 "crawl" => RunCrawl(rest),
                 "dump" => RunDump(rest),
                 "pack" => RunPack(rest),
@@ -368,6 +369,55 @@ internal static class Program
                 Console.WriteLine($"  [ENTITY] {ent}");
         }
 
+        return 0;
+    }
+
+    private static int RunFindOwner(string[] args)
+    {
+        if (args.Length == 0 || args[0].StartsWith('-'))
+        {
+            Console.Error.WriteLine("Usage: chiralpacker find-owner <group:index> --game-dir <dir> [--no-parents] [--max-hops 6]");
+            return 1;
+        }
+
+        var targetId = ParseObjectId(args[0]);
+        string? gameDir = null;
+        var includeParents = true;
+        var maxHops = 6;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--game-dir" when i + 1 < args.Length: gameDir = args[++i]; break;
+                case "--no-parents" or "--same-group": includeParents = false; break;
+                case "--max-hops" when i + 1 < args.Length: maxHops = int.Parse(args[++i]); break;
+            }
+        }
+
+        gameDir ??= Environment.GetEnvironmentVariable("CHIRALPACKER_GAME_DIR");
+        if (string.IsNullOrWhiteSpace(gameDir))
+            throw new ArgumentException("Missing --game-dir (or CHIRALPACKER_GAME_DIR).");
+
+        var tools = ToolLocator.Resolve();
+        using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
+        var res = OwnerEntityRanker.FindBestOwnerEntities(game, targetId, includeParents, maxHops, log: Console.WriteLine);
+
+        Console.WriteLine($"\nTarget: {res.TargetId} ({res.TargetType}) — scanned {res.GroupsScanned} group(s) in {res.ElapsedMs}ms, found {res.Candidates.Count} owner EntityResource(s):");
+        foreach (var c in res.Candidates)
+        {
+            var tag = c.Verdict switch
+            {
+                "recommended" => "[RECOMMENDED]",
+                "caution_giant" => "[CAUTION-GIANT]",
+                "minimal_shell" => "[SHELL]",
+                _ => "[CANDIDATE]"
+            };
+            Console.WriteLine($"  {tag,-16} {c.EntityId,-12} score={c.Score,-4} hops={c.Hops}  {c.EntityType}  (comps={c.ComponentCount}, anim={c.AnimationComponents}, snd={c.SoundComponents}, fx={c.FxComponents}, logic={c.LogicComponents})");
+            if (c.Reasons.Count > 0)
+                Console.WriteLine($"                   reasons: {string.Join(" | ", c.Reasons)}");
+            Console.WriteLine($"                   chain  : {c.Chain}");
+        }
         return 0;
     }
 
@@ -870,6 +920,7 @@ Usage:
   chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--no-parents] [--no-owners] [--max-hops 8] [--limit 30]
   chiralpacker list-parts --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--filter <kw>] [--out <file.json>]
   chiralpacker find-part  <texture_keyword> --game-dir <dir> [--group <gid>] [--limit 50] [--no-parents] [--max-hops 5]
+  chiralpacker find-owner <group:index> --game-dir <dir> [--no-parents] [--max-hops 6]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
   chiralpacker dump  --game-dir <dir> --ids <g:i,...> [--resolve-uuids <uuid,...>] [--out <dir>]
   chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir> | --no-shared] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]
