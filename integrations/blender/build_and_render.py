@@ -1,0 +1,750 @@
+"""
+ChiralPacker -> Blender 4.x / 5.x automated scene builder & per-clip SMD animation renderer.
+
+Usage (normally invoked via render_bundle.py):
+  blender --background --python integrations/blender/build_and_render.py -- --bundle out/bb_pod
+  blender --background existing.blend --python integrations/blender/build_and_render.py -- --bundle out/bb_pod --reuse-scene
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import addon_utils
+import bpy
+from mathutils import Vector
+
+
+# ============================================================
+# CLI argument parsing (after Blender's `--`)
+# ============================================================
+
+def parse_args() -> argparse.Namespace:
+    argv = sys.argv
+    if "--" in argv:
+        argv = argv[argv.index("--") + 1:]
+    else:
+        argv = []
+
+    p = argparse.ArgumentParser(description="Build textured Blender scene from ChiralPacker bundle and render SMD animations.")
+    p.add_argument("--bundle", required=True, help="Path to ChiralPacker exported bundle directory (contains model/, materials/, textures/, animations/).")
+    p.add_argument("--cast", default=None, help="Explicit .cast model path (defaults to first model/*.cast in bundle).")
+    p.add_argument("--out-dir", default=None, help="Output directory for .blend, clips, and manifest (defaults to <bundle>/blender).")
+    p.add_argument("--reuse-scene", action="store_true", help="Keep currently opened .blend scene (skip .cast import, material build, camera/light setup).")
+    p.add_argument("--build-only", action="store_true", help="Only build and save the .blend project without rendering animations.")
+    p.add_argument("--res", default="1280x720", help="Render resolution WxH (default: 1280x720).")
+    p.add_argument("--fps", type=int, default=30, help="Render FPS (default: 30).")
+    p.add_argument("--samples", type=int, default=16, help="EEVEE TAA render samples (default: 16).")
+    p.add_argument("--cam-azimuth", type=float, default=32.0, help="Camera horizontal azimuth angle in degrees (default: 32).")
+    p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation angle in degrees (default: 18).")
+    p.add_argument("--cam-distance-scale", type=float, default=1.25, help="Multiplier on auto-fitted camera distance (default: 1.25).")
+    p.add_argument("--lens", type=float, default=50.0, help="Camera focal length in mm (default: 50).")
+    p.add_argument("--max-clips", type=int, default=0, help="Optional cap on number of animation clips to render (0 = all).")
+    p.add_argument("--filter", default="", help="Optional case-insensitive substring filter on SMD filenames.")
+    p.add_argument("--skip-existing", action="store_true", help="Skip clips whose rendered .mkv already exists.")
+    return p.parse_args(argv)
+
+
+# ============================================================
+# Addon helpers
+# ============================================================
+
+def ensure_addon(op_paths: tuple[str, ...], keywords: tuple[str, ...], friendly_name: str) -> bool:
+    for op_path in op_paths:
+        try:
+            op = bpy.ops
+            for part in op_path.split("."):
+                op = getattr(op, part)
+            if hasattr(op, "get_rna_type"):
+                op.get_rna_type()
+            return True
+        except Exception:
+            pass
+
+    for mod in addon_utils.modules():
+        name = mod.__name__
+        bl_info = getattr(mod, "bl_info", {}) or {}
+        title = str(bl_info.get("name", ""))
+        hay = (name + " " + title).lower()
+        if any(k in hay for k in keywords):
+            try:
+                addon_utils.enable(name, default_set=False, persistent=False)
+                print(f"[INFO] Enabled addon '{name}' ({title})")
+                return True
+            except Exception as exc:
+                print(f"[WARN] Failed enabling addon '{name}': {exc}")
+
+    print(f"[ERROR] Could not find or enable Blender addon: {friendly_name}")
+    return False
+
+
+def clear_scene() -> None:
+    """Clear objects and orphan data blocks without resetting registered addons."""
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+    for col in (bpy.data.meshes, bpy.data.armatures, bpy.data.cameras, bpy.data.lights, bpy.data.materials, bpy.data.actions):
+        for item in list(col):
+            if item.users == 0:
+                col.remove(item)
+
+
+# ============================================================
+# Cast import & PBR material builder
+# ============================================================
+
+def find_cast_file(bundle_dir: Path, explicit_cast: str | None) -> Path:
+    if explicit_cast:
+        p = Path(explicit_cast).resolve()
+        if not p.exists():
+            raise FileNotFoundError(f"Cast file not found: {p}")
+        return p
+    model_dir = bundle_dir / "model"
+    casts = sorted(model_dir.glob("*.cast")) if model_dir.exists() else []
+    if not casts:
+        raise FileNotFoundError(f"No .cast model found in {model_dir}")
+    return casts[0]
+
+
+def import_cast(cast_path: Path) -> None:
+    if not ensure_addon(("import_scene.cast",), ("io_scene_cast", "cast"), "io_scene_cast"):
+        raise RuntimeError("io_scene_cast addon is required to import .cast models.")
+    print(f"[Step 1] Importing Cast model: {cast_path}")
+    bpy.ops.import_scene.cast(filepath=str(cast_path))
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    arms = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    print(f"  Imported {len(meshes)} mesh(es), {len(arms)} armature(s), {len(bpy.data.materials)} material(s).")
+
+
+def load_image_cached(path: Path, colorspace: str, cache: dict[tuple[str, str], bpy.types.Image]) -> bpy.types.Image | None:
+    if not path.exists():
+        return None
+    key = (str(path.resolve()).lower(), colorspace)
+    if key in cache:
+        return cache[key]
+    img = bpy.data.images.load(str(path.resolve()), check_existing=True)
+    try:
+        img.colorspace_settings.name = colorspace
+    except Exception:
+        pass
+    cache[key] = img
+    return img
+
+
+def get_bsdf_input(bsdf: bpy.types.Node, *names: str) -> bpy.types.NodeSocket | None:
+    for n in names:
+        sock = bsdf.inputs.get(n)
+        if sock is not None:
+            return sock
+    return None
+
+
+def resolve_slot_path(bundle_dir: Path, rel_path: str | None) -> Path | None:
+    if not rel_path:
+        return None
+    p = (bundle_dir / rel_path).resolve()
+    return p if p.exists() else None
+
+
+def normalize_mat_key(name: str) -> str:
+    # Strip Blender numeric suffixes like ".001"
+    s = re.sub(r"\.\d{3}$", "", name.strip())
+    return s.lower()
+
+
+def setup_materials_from_json(bundle_dir: Path) -> int:
+    mat_json = bundle_dir / "materials" / "materials.json"
+    if not mat_json.exists():
+        print(f"[WARN] materials.json not found at {mat_json}; keeping imported Cast materials as-is.")
+        return 0
+
+    data = json.loads(mat_json.read_text(encoding="utf-8"))
+    mat_records = data.get("materials", [])
+    by_exact: dict[str, dict[str, Any]] = {}
+    by_norm: dict[str, dict[str, Any]] = {}
+    for rec in mat_records:
+        name = rec.get("name") or ""
+        if not name:
+            continue
+        by_exact[name] = rec
+        by_norm[normalize_mat_key(name)] = rec
+
+    img_cache: dict[tuple[str, str], bpy.types.Image] = {}
+    updated = 0
+
+    for mat in bpy.data.materials:
+        rec = by_exact.get(mat.name) or by_norm.get(normalize_mat_key(mat.name))
+        if rec is None:
+            continue
+
+        pbr = rec.get("pbr_slots") or {}
+        const_slots = rec.get("constant_slots") or {}
+        if not pbr and not const_slots:
+            continue
+
+        if not mat.use_nodes:
+            mat.use_nodes = True
+        nt = mat.node_tree
+        nt.nodes.clear()
+
+        out_node = nt.nodes.new("ShaderNodeOutputMaterial")
+        out_node.location = (520, 0)
+
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.location = (180, 0)
+        nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+
+        def add_tex_node(slot_key: str, colorspace: str, loc: tuple[int, int]) -> bpy.types.Node | None:
+            rel = pbr.get(slot_key)
+            p = resolve_slot_path(bundle_dir, rel)
+            if p is None:
+                return None
+            img = load_image_cached(p, colorspace, img_cache)
+            if img is None:
+                return None
+            node = nt.nodes.new("ShaderNodeTexImage")
+            node.image = img
+            node.location = loc
+            node.label = slot_key
+            return node
+
+        # --- Base Color + optional AO multiply ---
+        color_node = add_tex_node("Color", "sRGB", (-480, 320))
+        ao_node = add_tex_node("AO", "Non-Color", (-480, 40))
+        base_sock = get_bsdf_input(bsdf, "Base Color")
+        if base_sock is not None:
+            if color_node and ao_node:
+                mix = nt.nodes.new("ShaderNodeMix")
+                mix.data_type = "RGBA"
+                mix.blend_type = "MULTIPLY"
+                mix.inputs["Factor"].default_value = 0.65
+                mix.location = (-140, 220)
+                nt.links.new(color_node.outputs["Color"], mix.inputs["A"])
+                nt.links.new(ao_node.outputs["Color"], mix.inputs["B"])
+                nt.links.new(mix.outputs["Result"], base_sock)
+            elif color_node:
+                nt.links.new(color_node.outputs["Color"], base_sock)
+            elif "Color" in const_slots and len(const_slots["Color"]) >= 3:
+                c = const_slots["Color"]
+                base_sock.default_value = (c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0)
+
+        # --- Roughness ---
+        rgh_node = add_tex_node("Roughness", "Non-Color", (-480, -220))
+        rgh_sock = get_bsdf_input(bsdf, "Roughness")
+        if rgh_sock is not None:
+            if rgh_node:
+                nt.links.new(rgh_node.outputs["Color"], rgh_sock)
+            elif "Roughness" in const_slots and len(const_slots["Roughness"]) >= 1:
+                rgh_sock.default_value = const_slots["Roughness"][0] / 255.0
+
+        # --- Reflectance -> Specular IOR Level ---
+        rfl_node = add_tex_node("Reflectance", "Non-Color", (-480, -480))
+        spec_sock = get_bsdf_input(bsdf, "Specular IOR Level", "Specular")
+        if spec_sock is not None and rfl_node:
+            nt.links.new(rfl_node.outputs["Color"], spec_sock)
+
+        # --- Normal (ChiralPacker PNG already has reconstructed unit Z) ---
+        nrm_node = add_tex_node("Normal", "Non-Color", (-480, -760))
+        nrm_sock = get_bsdf_input(bsdf, "Normal")
+        if nrm_node and nrm_sock is not None:
+            nmap = nt.nodes.new("ShaderNodeNormalMap")
+            nmap.location = (-140, -720)
+            nmap.inputs["Strength"].default_value = 1.0
+            nt.links.new(nrm_node.outputs["Color"], nmap.inputs["Color"])
+            nt.links.new(nmap.outputs["Normal"], nrm_sock)
+
+        # --- Alpha ---
+        alp_node = add_tex_node("Alpha", "Non-Color", (-480, -1040))
+        alp_sock = get_bsdf_input(bsdf, "Alpha")
+        if alp_node and alp_sock is not None:
+            nt.links.new(alp_node.outputs["Color"], alp_sock)
+            if hasattr(mat, "blend_method"):
+                try:
+                    mat.blend_method = "HASHED"
+                except Exception:
+                    pass
+
+        # --- Emission / Incandescence ---
+        emi_node = add_tex_node("Incandescence", "sRGB", (-480, -1320)) or add_tex_node("Emissive", "sRGB", (-480, -1320))
+        emi_sock = get_bsdf_input(bsdf, "Emission Color", "Emission")
+        if emi_node and emi_sock is not None:
+            nt.links.new(emi_node.outputs["Color"], emi_sock)
+            emi_str = get_bsdf_input(bsdf, "Emission Strength")
+            if emi_str is not None:
+                emi_str.default_value = 1.5
+
+        updated += 1
+
+    print(f"[Step 2] Built PBR shader nodes for {updated}/{len(bpy.data.materials)} material(s) from materials.json.")
+    return updated
+
+
+# ============================================================
+# Auto bounding-box camera & studio lighting
+# ============================================================
+
+def compute_mesh_bounds() -> tuple[Vector, Vector, Vector, float]:
+    bpy.context.view_layer.update()
+    pts: list[Vector] = []
+    for obj in bpy.data.objects:
+        if obj.type != "MESH" or obj.hide_render:
+            continue
+        if len(obj.data.vertices) == 0:
+            continue
+        for corner in obj.bound_box:
+            pts.append(obj.matrix_world @ Vector(corner))
+
+    if not pts:
+        return Vector((-1, -1, 0)), Vector((1, 1, 2)), Vector((0, 0, 1)), 1.5
+
+    min_v = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+    max_v = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+    center = (min_v + max_v) * 0.5
+    radius = max((max_v - min_v).length * 0.5, 0.05)
+    return min_v, max_v, center, radius
+
+
+def setup_world_lights_and_camera(
+    azimuth_deg: float,
+    elevation_deg: float,
+    distance_scale: float,
+    lens_mm: float,
+    res_w: int,
+    res_h: int,
+) -> bpy.types.Object:
+    scene = bpy.context.scene
+    min_v, max_v, center, radius = compute_mesh_bounds()
+    size = max_v - min_v
+    print(f"[Step 3] Scene bounds: center=({center.x:.3f}, {center.y:.3f}, {center.z:.3f}), size=({size.x:.3f}, {size.y:.3f}, {size.z:.3f}), radius={radius:.3f}")
+
+    # --- World background (neutral dark studio gray) ---
+    world = bpy.data.worlds.new("ChiralStudioWorld")
+    scene.world = world
+    if not world.use_nodes:
+        world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg is not None:
+        bg.inputs["Color"].default_value = (0.045, 0.055, 0.072, 1.0)
+        bg.inputs["Strength"].default_value = 0.75
+
+    # --- Camera target empty ---
+    target = bpy.data.objects.new("CameraTarget", None)
+    target.location = center
+    scene.collection.objects.link(target)
+
+    # --- Auto-fitted Camera ---
+    cam_data = bpy.data.cameras.new("PreviewCamera")
+    cam_data.lens = lens_mm
+    cam_data.sensor_width = 36.0
+    fov_h = 2.0 * math.atan(cam_data.sensor_width / (2.0 * cam_data.lens))
+    aspect = res_w / max(res_h, 1)
+    fov_v = 2.0 * math.atan(math.tan(fov_h * 0.5) / aspect)
+    min_fov = min(fov_h, fov_v)
+    dist = (radius / max(math.sin(min_fov * 0.5), 0.1)) * distance_scale
+
+    az = math.radians(azimuth_deg)
+    el = math.radians(elevation_deg)
+    # In Blender Z-up, -Y is front
+    cam_dir = Vector((
+        math.cos(el) * math.sin(az),
+        -math.cos(el) * math.cos(az),
+        math.sin(el),
+    )).normalized()
+
+    cam_obj = bpy.data.objects.new("PreviewCamera", cam_data)
+    cam_obj.location = center + cam_dir * dist
+    cam_data.clip_start = max(0.01, radius * 0.01)
+    cam_data.clip_end = max(1000.0, dist * 20.0)
+    scene.collection.objects.link(cam_obj)
+
+    track = cam_obj.constraints.new(type="TRACK_TO")
+    track.target = target
+    track.track_axis = "TRACK_NEGATIVE_Z"
+    track.up_axis = "UP_Y"
+    scene.camera = cam_obj
+
+    # --- 3-point studio lighting scaled to model radius ---
+    def add_area_light(name: str, rel_az: float, rel_el: float, energy_base: float, color: tuple[float, float, float], size_scale: float) -> None:
+        ldata = bpy.data.lights.new(name, type="AREA")
+        # Area light energy scales with distance^2
+        l_dist = radius * 3.0
+        ldata.energy = energy_base * (l_dist * l_dist)
+        ldata.size = max(0.25, radius * size_scale)
+        ldata.color = color
+        lobj = bpy.data.objects.new(name, ldata)
+        a = math.radians(azimuth_deg + rel_az)
+        e = math.radians(rel_el)
+        ldir = Vector((math.cos(e) * math.sin(a), -math.cos(e) * math.cos(a), math.sin(e))).normalized()
+        lobj.location = center + ldir * l_dist
+        scene.collection.objects.link(lobj)
+        c = lobj.constraints.new(type="TRACK_TO")
+        c.target = target
+        c.track_axis = "TRACK_NEGATIVE_Z"
+        c.up_axis = "UP_Y"
+
+    add_area_light("StudioKeyLight", -35.0, 42.0, 22.0, (1.0, 0.97, 0.92), 1.4)
+    add_area_light("StudioFillLight", 55.0, 22.0, 10.0, (0.85, 0.92, 1.0), 2.0)
+    add_area_light("StudioRimLight", 165.0, 35.0, 18.0, (0.90, 0.96, 1.0), 1.2)
+
+    print(f"  Camera placed at ({cam_obj.location.x:.3f}, {cam_obj.location.y:.3f}, {cam_obj.location.z:.3f}), dist={dist:.3f}, lens={lens_mm}mm")
+    return cam_obj
+
+
+# ============================================================
+# SMD parsing, armature matching & rendering
+# ============================================================
+
+def parse_smd_metadata(smd_path: Path) -> tuple[set[str], int, int, bool]:
+    """Returns (bone_names, min_frame, max_frame, has_header)."""
+    bones: set[str] = set()
+    min_f: int | None = None
+    max_f: int | None = None
+    has_header = False
+    section = ""
+    try:
+        with open(smd_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith("version ") or s == "nodes":
+                    has_header = True
+                if s in ("nodes", "skeleton", "triangles"):
+                    section = s
+                    if s == "skeleton":
+                        has_header = True
+                    continue
+                if s == "end":
+                    section = ""
+                    continue
+                if section == "nodes":
+                    m = re.match(r'^\d+\s+"([^"]+)"', s)
+                    if m:
+                        bones.add(m.group(1))
+                elif s.startswith("time "):
+                    try:
+                        t = int(s.split()[1])
+                        min_f = t if min_f is None else min(min_f, t)
+                        max_f = t if max_f is None else max(max_f, t)
+                    except ValueError:
+                        pass
+    except Exception:
+        pass
+    return bones, (min_f if min_f is not None else 0), (max_f if max_f is not None else -1), has_header
+
+
+def wrap_headerless_smd(smd_path: Path, arm: bpy.types.Object, temp_dir: Path) -> Path:
+    """Wrap legacy headerless SMD (starting directly at `time 1`) with a standard Valve SMD nodes/skeleton header."""
+    bones = list(arm.data.bones)
+    index_by_name = {b.name: i for i, b in enumerate(bones)}
+    lines = ["version 1", "nodes"]
+    for i, b in enumerate(bones):
+        parent_idx = index_by_name.get(b.parent.name, -1) if b.parent else -1
+        lines.append(f'  {i} "{b.name}" {parent_idx}')
+    lines.append("end")
+    lines.append("skeleton")
+    raw = smd_path.read_text(encoding="utf-8", errors="ignore")
+    out_path = temp_dir / smd_path.name
+    out_path.write_text("\n".join(lines) + "\n" + raw, encoding="utf-8")
+    return out_path
+
+
+def pick_best_armature(smd_bones: set[str], armatures: list[bpy.types.Object]) -> bpy.types.Object | None:
+    if not armatures:
+        return None
+    if len(armatures) == 1 or not smd_bones:
+        return armatures[0]
+    best_arm = armatures[0]
+    best_overlap = -1
+    for arm in armatures:
+        arm_bones = {b.name for b in arm.data.bones}
+        overlap = len(arm_bones & smd_bones)
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_arm = arm
+    return best_arm
+
+
+def reset_armature_pose(arm: bpy.types.Object) -> None:
+    if arm.animation_data is not None:
+        arm.animation_data.action = None
+        arm.animation_data.use_nla = False
+    if arm.pose:
+        for pb in arm.pose.bones:
+            pb.location = (0.0, 0.0, 0.0)
+            pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+            pb.rotation_euler = (0.0, 0.0, 0.0)
+            pb.scale = (1.0, 1.0, 1.0)
+
+
+def import_smd_on_armature(arm: bpy.types.Object, smd_path: Path) -> bool:
+    for obj in bpy.data.objects:
+        obj.select_set(False)
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    try:
+        bpy.ops.object.mode_set(mode="OBJECT")
+    except Exception:
+        pass
+
+    reset_armature_pose(arm)
+
+    for op_path in ("import_scene.smd", "valvesource.import_smd", "import_smd.smd"):
+        try:
+            op = bpy.ops
+            for part in op_path.split("."):
+                op = getattr(op, part)
+            op(filepath=str(smd_path))
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def configure_render_settings(res_w: int, res_h: int, fps: int, samples: int) -> None:
+    scene = bpy.context.scene
+    # Pick best available EEVEE identifier (Blender 5.x uses BLENDER_EEVEE; 4.2-4.5 uses BLENDER_EEVEE_NEXT)
+    available_engines = {e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items}
+    if "BLENDER_EEVEE" in available_engines:
+        scene.render.engine = "BLENDER_EEVEE"
+    elif "BLENDER_EEVEE_NEXT" in available_engines:
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+
+    if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
+        scene.eevee.taa_render_samples = samples
+
+    scene.render.resolution_x = res_w
+    scene.render.resolution_y = res_h
+    scene.render.resolution_percentage = 100
+    scene.render.fps = fps
+    scene.render.fps_base = 1.0
+    ims = scene.render.image_settings
+    if hasattr(ims, "media_type"):
+        # Blender 5.x video output API
+        ims.media_type = "VIDEO"
+    else:
+        # Blender 4.x video output API
+        ims.file_format = "FFMPEG"
+    scene.render.ffmpeg.format = "MKV"
+    scene.render.ffmpeg.codec = "H264"
+    scene.render.ffmpeg.constant_rate_factor = "HIGH"
+    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    scene.render.use_file_extension = False
+    scene.render.use_overwrite = True
+
+    # Filmic / AgX balanced color management
+    try:
+        scene.view_settings.view_transform = "AgX"
+    except Exception:
+        try:
+            scene.view_settings.view_transform = "Filmic"
+        except Exception:
+            pass
+    scene.view_settings.exposure = 0.0
+
+
+def load_anim_map_labels(bundle_dir: Path) -> dict[str, dict[str, Any]]:
+    """Maps '<group>_<index>' -> animation metadata from animations/animation_map.json."""
+    map_path = bundle_dir / "animations" / "animation_map.json"
+    if not map_path.exists():
+        return {}
+    try:
+        data = json.loads(map_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+    lookup: dict[str, dict[str, Any]] = {}
+    for comp in data.get("simple_animation_components", []):
+        for a in comp.get("animations", []):
+            oid = str(a.get("object_id", "")).replace(":", "_")
+            if oid:
+                lookup[oid] = a
+    for key in ("standalone_animations", "skeleton_reverse_animations"):
+        for a in data.get(key, []):
+            oid = str(a.get("object_id", "")).replace(":", "_")
+            if oid:
+                lookup[oid] = a
+    return lookup
+
+
+# ============================================================
+# Main
+# ============================================================
+
+def main() -> None:
+    args = parse_args()
+    bundle_dir = Path(args.bundle).resolve()
+    if not bundle_dir.exists():
+        raise FileNotFoundError(f"Bundle directory not found: {bundle_dir}")
+
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else (bundle_dir / "blender")
+    clips_out_dir = out_dir / "rendered_clips"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clips_out_dir.mkdir(parents=True, exist_ok=True)
+
+    res_parts = args.res.lower().split("x")
+    res_w = int(res_parts[0])
+    res_h = int(res_parts[1])
+
+    bundle_name = bundle_dir.name
+    blend_path = out_dir / f"{bundle_name}.blend"
+
+    if not args.reuse_scene:
+        clear_scene()
+        cast_path = find_cast_file(bundle_dir, args.cast)
+        import_cast(cast_path)
+        setup_materials_from_json(bundle_dir)
+        setup_world_lights_and_camera(
+            azimuth_deg=args.cam_azimuth,
+            elevation_deg=args.cam_elevation,
+            distance_scale=args.cam_distance_scale,
+            lens_mm=args.lens,
+            res_w=res_w,
+            res_h=res_h,
+        )
+        configure_render_settings(res_w, res_h, args.fps, args.samples)
+        bpy.ops.wm.save_mainfile(filepath=str(blend_path))
+        print(f"[Step 4] Saved Blender project -> {blend_path}")
+    else:
+        configure_render_settings(res_w, res_h, args.fps, args.samples)
+        print(f"[INFO] Reusing opened scene: {bpy.data.filepath or '(unsaved)'}")
+
+    if args.build_only:
+        print("[DONE] --build-only set; exiting after saving .blend project.")
+        return
+
+    # --- Render all SMD clips ---
+    smd_dir = bundle_dir / "animations" / "clips"
+    smd_files = sorted(smd_dir.glob("*.smd")) if smd_dir.exists() else []
+    if args.filter:
+        kw = args.filter.lower()
+        smd_files = [p for p in smd_files if kw in p.name.lower()]
+    if args.max_clips > 0:
+        smd_files = smd_files[:args.max_clips]
+
+    if not smd_files:
+        print(f"[WARN] No .smd files found in {smd_dir}; skipping animation render.")
+        return
+
+    if not ensure_addon(("import_scene.smd", "valvesource.import_smd", "import_smd.smd"), ("valvesource", "source_tools", "source tools", "smd"), "Blender Source Tools"):
+        raise RuntimeError("Blender Source Tools (SMD importer) is required.")
+
+    armatures = sorted(
+        [o for o in bpy.data.objects if o.type == "ARMATURE"],
+        key=lambda o: len(o.data.bones),
+        reverse=True,
+    )
+    if not armatures:
+        raise RuntimeError("No ARMATURE object found in scene; cannot import SMD animations.")
+
+    anim_meta = load_anim_map_labels(bundle_dir)
+    manifest_entries: list[dict[str, Any]] = []
+    ok_count = 0
+    skip_count = 0
+    fail_count = 0
+
+    temp_smd_dir = out_dir / "_tmp_smd"
+    temp_smd_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[Step 5] Rendering {len(smd_files)} SMD animation clip(s) -> {clips_out_dir}")
+    for idx, smd_path in enumerate(smd_files, start=1):
+        smd_bones, min_f, max_f, has_header = parse_smd_metadata(smd_path)
+        if max_f < min_f:
+            print(f"  [{idx}/{len(smd_files)}] SKIP {smd_path.name} (0 keyframes)")
+            fail_count += 1
+            continue
+
+        frame_count = max_f - min_f + 1
+        out_mkv = clips_out_dir / f"{smd_path.stem}.mkv"
+
+        # Match metadata from animation_map.json if possible
+        m_id = re.search(r"anim_(\d+_\d+)", smd_path.stem)
+        meta = anim_meta.get(m_id.group(1), {}) if m_id else {}
+        summary_label = meta.get("summary_label") or ""
+
+        entry = {
+            "index": idx,
+            "name": smd_path.stem,
+            "smd_file": smd_path.name,
+            "video_path": str(out_mkv),
+            "frame_start": min_f,
+            "frame_end": max_f,
+            "frame_count": frame_count,
+            "fps": args.fps,
+            "summary_label": summary_label,
+            "status": "pending",
+        }
+
+        if args.skip_existing and out_mkv.exists() and out_mkv.stat().st_size > 1024:
+            print(f"  [{idx}/{len(smd_files)}] SKIP existing {out_mkv.name} ({frame_count}f)")
+            entry["status"] = "skipped_existing"
+            manifest_entries.append(entry)
+            skip_count += 1
+            continue
+
+        arm = pick_best_armature(smd_bones, armatures)
+        if arm is None:
+            print(f"  [{idx}/{len(smd_files)}] FAIL no armature for {smd_path.name}")
+            entry["status"] = "import_failed"
+            manifest_entries.append(entry)
+            fail_count += 1
+            continue
+
+        effective_smd = smd_path if has_header else wrap_headerless_smd(smd_path, arm, temp_smd_dir)
+        if not import_smd_on_armature(arm, effective_smd):
+            print(f"  [{idx}/{len(smd_files)}] FAIL import {smd_path.name}")
+            entry["status"] = "import_failed"
+            manifest_entries.append(entry)
+            fail_count += 1
+            continue
+
+        scene = bpy.context.scene
+        scene.frame_start = min_f
+        scene.frame_end = max_f
+        scene.render.filepath = str(out_mkv)
+        scene.frame_set(min_f)
+
+        print(f"  [{idx}/{len(smd_files)}] Rendering {smd_path.name} ({min_f}-{max_f}, {frame_count}f) on '{arm.name}'...")
+        try:
+            bpy.ops.render.render(animation=True)
+            entry["status"] = "rendered"
+            ok_count += 1
+        except Exception as exc:
+            print(f"    [ERROR] Render failed: {exc}")
+            entry["status"] = f"render_failed: {exc}"
+            fail_count += 1
+
+        # Clean up temporary imported action to keep memory flat across hundreds of clips
+        if arm.animation_data and arm.animation_data.action:
+            act = arm.animation_data.action
+            arm.animation_data.action = None
+            try:
+                bpy.data.actions.remove(act)
+            except Exception:
+                pass
+
+        manifest_entries.append(entry)
+
+    manifest_path = out_dir / "render_manifest.json"
+    manifest_payload = {
+        "bundle_name": bundle_name,
+        "bundle_dir": str(bundle_dir),
+        "blend_path": str(blend_path),
+        "fps": args.fps,
+        "resolution": f"{res_w}x{res_h}",
+        "total_clips": len(manifest_entries),
+        "rendered": ok_count,
+        "skipped": skip_count,
+        "failed": fail_count,
+        "clips": manifest_entries,
+    }
+    manifest_path.write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n[DONE] Rendered {ok_count}, skipped {skip_count}, failed {fail_count}. Manifest -> {manifest_path}")
+
+
+if __name__ == "__main__":
+    main()

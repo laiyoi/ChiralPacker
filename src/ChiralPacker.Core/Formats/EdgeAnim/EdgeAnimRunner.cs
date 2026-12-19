@@ -77,6 +77,14 @@ public static class EdgeAnimRunner
             sb.Append(smdContent.AsSpan(skelIdx));
             return sb.ToString();
         }
+
+        var timeIdx = smdContent.IndexOf("time ", StringComparison.OrdinalIgnoreCase);
+        if (timeIdx >= 0)
+        {
+            sb.AppendLine("skeleton");
+            sb.Append(smdContent.AsSpan(timeIdx));
+            return sb.ToString();
+        }
         return smdContent;
     }
 
