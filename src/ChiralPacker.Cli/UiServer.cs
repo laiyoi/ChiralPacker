@@ -213,10 +213,12 @@ internal static class UiServer
             if (req.HttpMethod == "GET" && path == "/api/find")
             {
                 var pattern = req.QueryString["pattern"]?.Trim() ?? "";
-                if (string.IsNullOrWhiteSpace(pattern))
-                    throw new ArgumentException("请输入 RTTI 类型关键词（如 BBPod、Odradek、Zipline）。");
+                var incoming = req.QueryString["incoming"]?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(pattern) && string.IsNullOrWhiteSpace(incoming))
+                    throw new ArgumentException("请输入 RTTI 类型关键词，或填写 Incoming 链接来源类型关键词。");
                 var gd = ResolveGameDir(req.QueryString["gameDir"], defaultGameDir);
                 var exact = ParseBool(req.QueryString["exact"], false);
+                var exactIncoming = ParseBool(req.QueryString["exactIncoming"], false);
                 var parents = ParseBool(req.QueryString["parents"], false);
                 var resolveOwners = !ParseBool(req.QueryString["noOwners"], false);
                 var limit = ParseInt(req.QueryString["limit"], 60, 1, 500);
@@ -226,12 +228,17 @@ internal static class UiServer
                 lock (GameLock)
                 {
                     var game = GetOrOpenGame(gd);
-                    var hits = EntityFinder.FindByTypePattern(game, pattern, exactType: exact, resolveOwners: resolveOwners, includeParentGroups: parents, limit: limit);
+                    TrimPreviewGroupCache();
+                    var hits = EntityFinder.FindByTypePattern(game, pattern, exactType: exact, resolveOwners: resolveOwners, includeParentGroups: parents, limit: limit, out var matchedTypeCount,
+                        incomingTypePattern: incoming, exactIncomingType: exactIncoming, sharedGroupCache: _previewGroupCache);
+                    TrimPreviewGroupCache();
                     sw.Stop();
                     resultPayload = new
                     {
                         query = pattern,
+                        incoming = incoming,
                         count = hits.Count,
+                        matched_type_count = matchedTypeCount,
                         elapsed_ms = sw.ElapsedMilliseconds,
                         mount_count = _mountCount,
                         hits = hits.Select(h => new
@@ -243,7 +250,13 @@ internal static class UiServer
                                 entity_id = o.EntityId.ToString(),
                                 entity_type = o.EntityType,
                                 field_path = o.FieldPath
-                            })
+                            }),
+                            incoming_links = (h.IncomingLinks ?? []).Select(l => new
+                            {
+                                source_id = l.SourceId,
+                                source_type = l.SourceType,
+                                field_path = l.FieldPath
+                            }).ToList()
                         }).ToList()
                     };
                 }

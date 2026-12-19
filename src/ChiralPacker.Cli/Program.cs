@@ -106,8 +106,10 @@ internal static class Program
     {
         string? gameDir = null;
         string? pattern = null;
+        string? incoming = null;
         string? saveProfile = null;
         var exact = false;
+        var exactIncoming = false;
         var includeParents = false;
         var noOwners = false;
         var limit = 50;
@@ -118,6 +120,8 @@ internal static class Program
             {
                 case "--game-dir" when i + 1 < args.Length: gameDir = args[++i]; break;
                 case "--exact": exact = true; break;
+                case "--incoming" when i + 1 < args.Length: incoming = args[++i]; break;
+                case "--exact-incoming": exactIncoming = true; break;
                 case "--parents": includeParents = true; break;
                 case "--no-owners": noOwners = true; break;
                 case "--limit" when i + 1 < args.Length: limit = int.Parse(args[++i]); break;
@@ -132,22 +136,30 @@ internal static class Program
         gameDir ??= Environment.GetEnvironmentVariable("CHIRALPACKER_GAME_DIR");
         if (string.IsNullOrWhiteSpace(gameDir))
             throw new ArgumentException("Missing --game-dir (or CHIRALPACKER_GAME_DIR).");
-        if (string.IsNullOrWhiteSpace(pattern))
-            throw new ArgumentException("Missing search pattern. Example: chiralpacker find BBPod --game-dir <dir>");
+        if (string.IsNullOrWhiteSpace(pattern) && string.IsNullOrWhiteSpace(incoming))
+            throw new ArgumentException("Missing search pattern or --incoming. Example: chiralpacker find <type_pattern> --game-dir <dir> (or add --incoming <source_type_pattern>)");
 
         var tools = ToolLocator.Resolve();
         Console.WriteLine($"Opening DS2 game: {gameDir}");
         using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
 
         var hits = EntityFinder.FindByTypePattern(
-            game, pattern, exactType: exact, resolveOwners: !noOwners, includeParentGroups: includeParents, limit: limit);
+            game, pattern ?? "", exactType: exact, resolveOwners: !noOwners, includeParentGroups: includeParents, limit: limit,
+            incomingTypePattern: incoming, exactIncomingType: exactIncoming);
 
-        Console.WriteLine($"Matched {hits.Count} object(s) for '{pattern}':");
+        var searchDesc = string.IsNullOrWhiteSpace(incoming)
+            ? $"'{pattern}'"
+            : string.IsNullOrWhiteSpace(pattern)
+                ? $"incoming '{incoming}'"
+                : $"'{pattern}' with incoming '{incoming}'";
+        Console.WriteLine($"Matched {hits.Count} object(s) for {searchDesc}:");
         foreach (var h in hits)
         {
             Console.WriteLine($"  {h.ObjectId,-14} {h.TypeName}");
             foreach (var owner in h.OwnerEntities)
                 Console.WriteLine($"      <- owner {owner.EntityId} ({owner.EntityType}) .{owner.FieldPath}");
+            foreach (var link in h.IncomingLinks ?? [])
+                Console.WriteLine($"      <- incoming {link.SourceId} ({link.SourceType}) .{link.FieldPath}");
         }
 
         if (!string.IsNullOrWhiteSpace(saveProfile) && hits.Count > 0)
@@ -160,7 +172,7 @@ internal static class Program
 
             var profile = new EntityProfile(
                 Name: profileName,
-                Description: $"Auto-generated from `chiralpacker find {pattern}`",
+                Description: $"Auto-generated from `chiralpacker find {searchDesc}`",
                 Roots: null,
                 SeedTypes: seedTypes,
                 StateMachineProfiles: []);
@@ -916,7 +928,7 @@ ChiralPacker — Death Stranding 2 (Decima) Entity Asset Closure Packer
 Usage:
   chiralpacker doctor [--game-dir <dir>] [--tools-dir <dir>] [--json]
   chiralpacker setup-tools [--tools-dir <dir>] [--force]
-  chiralpacker find       <pattern> --game-dir <dir> [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
+  chiralpacker find       [<pattern>] --game-dir <dir> [--incoming <pattern>] [--exact-incoming] [--exact] [--parents] [--no-owners] [--limit N] [--save-profile <name>]
   chiralpacker find-audio <audio_name_or_file> [--game-dir <dir>] [--sound-map <path>] [--exact] [--no-parents] [--no-owners] [--max-hops 8] [--limit 30]
   chiralpacker list-parts --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--filter <kw>] [--out <file.json>]
   chiralpacker find-part  <texture_keyword> --game-dir <dir> [--group <gid>] [--limit 50] [--no-parents] [--max-hops 5]

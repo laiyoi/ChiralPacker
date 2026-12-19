@@ -712,11 +712,15 @@
             <input id="q_rtti" type="text" placeholder="RTTI 类型关键词 (如 BBPod / Odradek)" onkeydown="if(event.key==='Enter')searchRtti()" />
             <button class="btn primary" id="btnSearchRtti" onclick="searchRtti()">搜</button>
           </div>
+          <div class="row" style="margin-top:5px;">
+            <input id="qr_incoming" type="text" placeholder="Incoming 链接来源类型过滤（可选，支持模糊/部分匹配）" onkeydown="if(event.key==='Enter')searchRtti()" />
+          </div>
           <details class="search-opts" style="margin-top:5px;">
             <summary>高级选项</summary>
             <div class="search-opts-body">
               <div class="row">
                 <label class="chk"><input type="checkbox" id="qr_exact" /> 精确</label>
+                <label class="chk"><input type="checkbox" id="qr_exactIncoming" /> 精确来源</label>
                 <label class="chk"><input type="checkbox" id="qr_parents" /> 含父类</label>
                 <label class="chk"><input type="checkbox" id="qr_noOwners" /> 不反查实体</label>
               </div>
@@ -1271,30 +1275,39 @@ async function searchParts() {
 async function searchRtti() {
   saveSettings();
   const pat = $('q_rtti').value.trim();
-  if (!pat) return;
-  setExpLoading('btnSearchRtti', `正在搜索 RTTI "${pat}"…`);
+  const incoming = $('qr_incoming').value.trim();
+  if (!pat && !incoming) return;
+  setExpLoading('btnSearchRtti', incoming
+    ? `正在搜索${pat ? ` RTTI "${pat}"` : '全部类型'}的 Incoming 来源 "${incoming}"…`
+    : `正在搜索 RTTI "${pat}"…`);
   try {
     const qs = new URLSearchParams({
       pattern: pat,
       gameDir: $('g_gameDir').value.trim(),
       exact: $('qr_exact').checked,
+      exactIncoming: $('qr_exactIncoming').checked,
       parents: $('qr_parents').checked,
       noOwners: $('qr_noOwners').checked,
-      limit: $('qr_limit').value || '60'
+      limit: $('qr_limit').value || '60',
+      incoming: incoming
     });
     const r = await fetch('/api/find?' + qs.toString());
     if (!r.ok) throw new Error(await r.text());
     const data = await r.json();
     if (data.mount_count > 0) updateMountBadge(true, data.mount_count, $('g_gameDir').value.trim());
 
-    state.explorerItems = (data.hits || []).map(h => ({
-      title: `${h.type_name}`,
-      sub: `对象 ${h.object_id}`,
-      primaryId: (h.owner_entities && h.owner_entities[0]) ? h.owner_entities[0].entity_id : h.object_id,
-      parts: [{ id: h.object_id, label: h.object_id }],
-      entities: (h.owner_entities || []).map(o => ({ id: o.entity_id, label: `${o.entity_id} · ${o.entity_type}` }))
-    }));
-    $('expStatus').textContent = `RTTI 命中: ${data.count} 条 · ${data.elapsed_ms}ms`;
+    state.explorerItems = (data.hits || []).map(h => {
+      const inLinks = (h.incoming_links || []).map(l => `.${l.field_path} <- ${l.source_id} (${l.source_type})`);
+      return {
+        title: `${h.type_name}`,
+        sub: inLinks.length ? `对象 ${h.object_id} · ${inLinks.join(' ; ')}` : `对象 ${h.object_id}`,
+        primaryId: (h.owner_entities && h.owner_entities[0]) ? h.owner_entities[0].entity_id : h.object_id,
+        parts: [{ id: h.object_id, label: h.object_id }],
+        entities: (h.owner_entities || []).map(o => ({ id: o.entity_id, label: `${o.entity_id} · ${o.entity_type}` }))
+      };
+    });
+    const matchedTypePart = data.matched_type_count != null ? `匹配类型 ${data.matched_type_count} 种 · ` : '';
+    $('expStatus').textContent = `RTTI 命中: ${data.count} 条 · ${matchedTypePart}${data.elapsed_ms}ms`;
     renderExplorerResults();
   } catch (e) {
     $('expStatus').textContent = '查询失败: ' + e.message;
