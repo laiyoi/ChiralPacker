@@ -333,10 +333,35 @@ def setup_world_lights_and_camera(
         bg.inputs["Color"].default_value = (0.045, 0.055, 0.072, 1.0)
         bg.inputs["Strength"].default_value = 0.75
 
-    # --- Camera target empty ---
+    # --- Pick primary model anchor (Armature preferred, fallback to largest Mesh) ---
+    armatures = sorted(
+        [o for o in bpy.data.objects if o.type == "ARMATURE"],
+        key=lambda o: len(o.data.bones),
+        reverse=True,
+    )
+    meshes = sorted(
+        [o for o in bpy.data.objects if o.type == "MESH" and not o.hide_render],
+        key=lambda o: len(o.data.vertices),
+        reverse=True,
+    )
+    anchor_obj = armatures[0] if armatures else (meshes[0] if meshes else None)
+
+    # --- Camera & lighting target attached to the model ---
     target = bpy.data.objects.new("CameraTarget", None)
     target.location = center
     scene.collection.objects.link(target)
+    if anchor_obj is not None:
+        target.parent = anchor_obj
+        target.matrix_parent_inverse = anchor_obj.matrix_world.inverted()
+        if anchor_obj.type == "ARMATURE" and len(anchor_obj.data.bones) > 0:
+            root_bone = next((b for b in anchor_obj.data.bones if b.parent is None), anchor_obj.data.bones[0])
+            copy_loc = target.constraints.new(type="COPY_LOCATION")
+            copy_loc.target = anchor_obj
+            copy_loc.subtarget = root_bone.name
+            copy_loc.use_offset = True
+            print(f"  Attached CameraTarget to armature '{anchor_obj.name}' (root bone '{root_bone.name}')")
+        else:
+            print(f"  Attached CameraTarget to model object '{anchor_obj.name}'")
 
     # --- Auto-fitted Camera ---
     cam_data = bpy.data.cameras.new("PreviewCamera")
@@ -369,7 +394,7 @@ def setup_world_lights_and_camera(
     track.up_axis = "UP_Y"
     scene.camera = cam_obj
 
-    # --- 3-point studio lighting scaled to model radius ---
+    # --- 3-point studio lighting scaled to model radius and following model target ---
     def add_area_light(name: str, rel_az: float, rel_el: float, energy_base: float, color: tuple[float, float, float], size_scale: float) -> None:
         ldata = bpy.data.lights.new(name, type="AREA")
         # Area light energy scales with distance^2
@@ -383,6 +408,8 @@ def setup_world_lights_and_camera(
         ldir = Vector((math.cos(e) * math.sin(a), -math.cos(e) * math.cos(a), math.sin(e))).normalized()
         lobj.location = center + ldir * l_dist
         scene.collection.objects.link(lobj)
+        lobj.parent = target
+        lobj.matrix_parent_inverse = target.matrix_world.inverted()
         c = lobj.constraints.new(type="TRACK_TO")
         c.target = target
         c.track_axis = "TRACK_NEGATIVE_Z"
