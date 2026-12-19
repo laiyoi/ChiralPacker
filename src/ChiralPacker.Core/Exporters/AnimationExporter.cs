@@ -12,7 +12,8 @@ public sealed record AnimationExportResult(
     int SmdConverted,
     int RawEdgeSaved,
     bool EdgeAnimToolchainAvailable,
-    List<string> DiscoveredEventLabels);
+    List<string> DiscoveredEventLabels,
+    int SkeletonReverseAnimations = 0);
 
 /// <summary>
 /// Exports DSSimpleAnimationComponentResource (preserving 0..N-1 index order), standalone SkeletonAnimationResource,
@@ -28,7 +29,8 @@ public static class AnimationExporter
         string outputRoot,
         bool keepRawEdge = false,
         Action<string>? log = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool includeSkeletonReverseAnims = true)
     {
         var animRoot = Path.Combine(outputRoot, "animations");
         var clipsDir = Path.Combine(animRoot, "clips");
@@ -82,6 +84,32 @@ public static class AnimationExporter
             var info = AnimationInspector.InspectAnimation(game, aid);
             allAnimsToDecode.Add(("standalone", null, info));
             standaloneOut.Add(BuildAnimMapEntry(game, info, discoveredLabels));
+        }
+
+        // 2.5 Reverse-discover SkeletonAnimationResources referencing any crawled Skeleton (deduplicated against coveredAnimIds)
+        var skeletonReverseOut = new List<Dictionary<string, object?>>();
+        if (includeSkeletonReverseAnims)
+        {
+            var crawledSkeletons = crawl.Nodes
+                .Where(n => n.TypeName is "Skeleton" or "SkeletonResource")
+                .Select(n => new ObjectId(n.GroupId, n.ObjectIndex))
+                .ToHashSet();
+
+            if (crawledSkeletons.Count > 0)
+            {
+                var reverseAnimIds = FindAnimationsReferencingSkeletons(game, crawledSkeletons, coveredAnimIds, ct);
+                if (reverseAnimIds.Count > 0)
+                    log?.Invoke($"  Reverse-discovered {reverseAnimIds.Count} additional SkeletonAnimationResource(s) referencing {crawledSkeletons.Count} crawled Skeleton(s)");
+
+                foreach (var aid in reverseAnimIds)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!coveredAnimIds.Add(aid)) continue;
+                    var info = AnimationInspector.InspectAnimation(game, aid);
+                    allAnimsToDecode.Add(("skelref", null, info));
+                    skeletonReverseOut.Add(BuildAnimMapEntry(game, info, discoveredLabels));
+                }
+            }
         }
 
         // 3. Extract EdgeAnimSkeleton (.edgeskel) & Skeleton.Joints for each referenced skeleton
@@ -175,11 +203,12 @@ public static class AnimationExporter
             smd_status = hasEdgeTools ? "exported" : "skipped_missing_edgeanim_toolchain",
             discovered_event_labels = labelList,
             simple_animation_components = componentsOut,
-            standalone_animations = standaloneOut
+            standalone_animations = standaloneOut,
+            skeleton_reverse_animations = skeletonReverseOut
         });
 
-        log?.Invoke($"Animations exported: {allAnimsToDecode.Count} clips ({compNodes.Count} components), {smdCount} SMD converted, {rawSaved} raw EdgeAnim files, {labelList.Count} distinct event labels");
-        return new AnimationExportResult(compNodes.Count, allAnimsToDecode.Count, smdCount, rawSaved, hasEdgeTools, labelList);
+        log?.Invoke($"Animations exported: {allAnimsToDecode.Count} clips ({compNodes.Count} components, {standaloneOut.Count} standalone, {skeletonReverseOut.Count} via skeleton reverse-ref), {smdCount} SMD converted, {rawSaved} raw EdgeAnim files, {labelList.Count} distinct event labels");
+        return new AnimationExportResult(compNodes.Count, allAnimsToDecode.Count, smdCount, rawSaved, hasEdgeTools, labelList, skeletonReverseOut.Count);
     }
 
     private static Dictionary<string, object?> BuildAnimMapEntry(DecimaGame game, AnimationInspector.AnimationInfo a, HashSet<string> discoveredLabels)
@@ -235,6 +264,80 @@ public static class AnimationExporter
             ["events_resource_id"] = a.EventsId?.ToString(),
             ["events"] = enrichedEvents
         };
+    }
+
+    private static List<ObjectId> FindAnimationsReferencingSkeletons(
+        DecimaGame game,
+        HashSet<ObjectId> targetSkeletons,
+        HashSet<ObjectId> alreadyCovered,
+        CancellationToken ct)
+    {
+        // Build StreamingGraph subgroup -> parent groups map and collect all ancestor groups of target skeletons.
+        var parentMap = new Dictionary<int, List<int>>();
+        foreach (var g in game.Graph.Groups)
+        {
+            foreach (var sub in g.SubGroups)
+            {
+                if (!parentMap.TryGetValue(sub.Id, out var list))
+                    parentMap[sub.Id] = list = [];
+                list.Add(g.Id);
+            }
+        }
+
+        var candidateGroups = new HashSet<int>();
+        var queue = new Queue<int>();
+        foreach (var skel in targetSkeletons)
+        {
+            if (candidateGroups.Add(skel.GroupId))
+                queue.Enqueue(skel.GroupId);
+        }
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!parentMap.TryGetValue(cur, out var parents)) continue;
+            foreach (var p in parents)
+            {
+                if (candidateGroups.Add(p))
+                    queue.Enqueue(p);
+            }
+        }
+
+        // Filter all SkeletonAnimationResource objects to only those residing in candidateGroups.
+        var allAnims = RttiTypeIndex.GetOrBuild(game).GetObjects("SkeletonAnimationResource");
+        var byGroup = new Dictionary<int, List<ObjectId>>();
+        foreach (var aid in allAnims)
+        {
+            if (!candidateGroups.Contains(aid.GroupId) || alreadyCovered.Contains(aid))
+                continue;
+            if (!byGroup.TryGetValue(aid.GroupId, out var list))
+                byGroup[aid.GroupId] = list = [];
+            list.Add(aid);
+        }
+
+        var matched = new List<ObjectId>();
+        foreach (var (gid, animIds) in byGroup.OrderBy(kv => kv.Key))
+        {
+            ct.ThrowIfCancellationRequested();
+            var wanted = animIds.Select(id => id.ObjectIndex).ToHashSet();
+            try
+            {
+                var objects = game.ReadGroupFiltered(gid, wanted, readSubgroups: false, collectPayload: false);
+                var valid = Math.Min(game.ValidObjectCount(gid), objects.Count);
+                foreach (var aid in animIds)
+                {
+                    if (aid.ObjectIndex < 0 || aid.ObjectIndex >= valid) continue;
+                    var obj = objects[aid.ObjectIndex];
+                    if (obj["Skeleton"] is ObjectRef sr && targetSkeletons.Contains(sr.Id))
+                        matched.Add(aid);
+                }
+            }
+            catch
+            {
+                // Skip unreadable/unmounted optional language groups.
+            }
+        }
+
+        return matched;
     }
 
     private static Dictionary<ObjectId, TypedObject> BatchReadObjects(DecimaGame game, List<ObjectId> ids, CancellationToken ct)
