@@ -7,12 +7,20 @@ using OdradekSharp.Rtti;
 
 namespace ChiralPacker.Core.Exporters;
 
+public sealed record GraphEntryPointRef(
+    string ObjectId,
+    string TypeName,
+    string EntryPoint);
+
 public sealed record EntityLogicExportResult(
     int ComponentJsonsExported,
     int SemanticPropertiesExtracted,
     int MaterialReverseRefsFound,
     Dictionary<ObjectId, string> MeshIdToPartName,
-    List<string> ComponentTypeNames);
+    List<string> ComponentTypeNames,
+    int RootIncomingRefsFound = 0,
+    List<string>? EntityTypeNames = null,
+    List<GraphEntryPointRef>? GraphEntryPoints = null);
 
 /// <summary>
 /// 100% generic, entity-agnostic Decima logic &amp; visibility exporter:
@@ -42,7 +50,8 @@ public static class EntityLogicExporter
 
         var logicNodes = crawl.Nodes
             .Where(n => n.Category is "Entity" or "Component" or "Config" or "NodeGraph"
-                        || n.TypeName is "ModelPartResource" or "LodMeshResource" or "MultiMeshResource")
+                        || n.TypeName is "ModelPartResource" or "LodMeshResource" or "MultiMeshResource"
+                        || n.TypeName.Contains("GraphProgramResource", StringComparison.Ordinal))
             .ToList();
 
         var loaded = BatchReadObjects(game, logicNodes.Select(n => new ObjectId(n.GroupId, n.ObjectIndex)).Distinct().ToList(), ct);
@@ -52,6 +61,29 @@ public static class EntityLogicExporter
         var semPropCount = 0;
         var componentSummaries = new List<Dictionary<string, object?>>();
         var componentTypeNames = new HashSet<string>(StringComparer.Ordinal);
+        var entityTypeNames = new HashSet<string>(StringComparer.Ordinal);
+        var graphEntryPoints = new List<GraphEntryPointRef>();
+        var seenGraphEntries = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var node in logicNodes.Where(n => n.Category == "Entity"))
+            entityTypeNames.Add(node.TypeName);
+
+        foreach (var node in logicNodes.Where(n => n.TypeName.Contains("GraphProgramResource", StringComparison.Ordinal)))
+        {
+            var oid = new ObjectId(node.GroupId, node.ObjectIndex);
+            if (!loaded.TryGetValue(oid, out var gObj)) continue;
+
+            var directEp = gObj.Get<string>("EntryPoint") ?? gObj.Get<string>("EntryPointName");
+            if (!string.IsNullOrWhiteSpace(directEp) && seenGraphEntries.Add($"{oid}|{directEp}"))
+                graphEntryPoints.Add(new GraphEntryPointRef(oid.ToString(), node.TypeName, directEp));
+
+            foreach (var epItem in gObj.GetList("EntryPoints").OfType<TypedObject>())
+            {
+                var ep = epItem.Get<string>("EntryPoint") ?? epItem.Get<string>("EntryPointName");
+                if (!string.IsNullOrWhiteSpace(ep) && seenGraphEntries.Add($"{oid}|{ep}"))
+                    graphEntryPoints.Add(new GraphEntryPointRef(oid.ToString(), node.TypeName, ep));
+            }
+        }
 
         foreach (var node in logicNodes.Where(n => n.Category is "Component" or "Config" or "NodeGraph"))
         {
@@ -147,6 +179,64 @@ public static class EntityLogicExporter
             catch { }
         }
 
+        // 4. Root entity external Incoming references (root group + up to 48 smallest direct parent groups)
+        var rootIds = new List<ObjectId>();
+        foreach (var rs in crawl.Roots)
+        {
+            var parts = rs.Split(':');
+            if (parts.Length == 2 && int.TryParse(parts[0], out var rg) && int.TryParse(parts[1], out var ri))
+                rootIds.Add(new ObjectId(rg, ri));
+        }
+
+        var rootIncomingRefs = new List<Dictionary<string, object?>>();
+        if (rootIds.Count > 0)
+        {
+            var parentMap = new Dictionary<int, List<int>>();
+            var groupObjCount = new Dictionary<int, int>();
+            foreach (var g in game.Graph.Groups)
+            {
+                groupObjCount[g.Id] = g.Types.Count;
+                foreach (var sub in g.SubGroups)
+                {
+                    if (!parentMap.TryGetValue(sub.Id, out var plist))
+                        parentMap[sub.Id] = plist = [];
+                    plist.Add(g.Id);
+                }
+            }
+
+            foreach (var grp in rootIds.GroupBy(id => id.GroupId).OrderBy(g => g.Key))
+            {
+                ct.ThrowIfCancellationRequested();
+                var targetSet = grp.ToHashSet();
+                var scanGroups = new List<int> { grp.Key };
+                if (parentMap.TryGetValue(grp.Key, out var parents))
+                {
+                    scanGroups.AddRange(parents
+                        .Distinct()
+                        .OrderBy(p => groupObjCount.GetValueOrDefault(p, int.MaxValue))
+                        .Take(48));
+                }
+
+                try
+                {
+                    var hits = ReferenceScanner.FindReferences(game, targetSet, scanGroups);
+                    foreach (var h in hits)
+                    {
+                        rootIncomingRefs.Add(new Dictionary<string, object?>
+                        {
+                            ["target_id"] = h.TargetId.ToString(),
+                            ["target_type"] = game.ObjectType(h.TargetId).Name,
+                            ["referrer_id"] = h.SourceId.ToString(),
+                            ["referrer_type"] = h.SourceType,
+                            ["field_path"] = h.FieldPath,
+                            ["pointer_kind"] = h.PointerKind
+                        });
+                    }
+                }
+                catch { }
+            }
+        }
+
         PackerJson.WriteFile(Path.Combine(rawEntDir, "components_summary.json"), new
         {
             schema_version = 1,
@@ -164,8 +254,24 @@ public static class EntityLogicExporter
             references = reverseControllers
         });
 
-        log?.Invoke($"Entity logic exported: {compCount} component JSONs, {semPropCount} light/visibility/shader properties, {meshToPartName.Count} named mesh parts, {reverseControllers.Count} material/part reverse-refs");
-        return new EntityLogicExportResult(compCount, semPropCount, reverseControllers.Count, meshToPartName, componentTypeNames.OrderBy(x => x).ToList());
+        PackerJson.WriteFile(Path.Combine(rawEntDir, "root_incoming_refs.json"), new
+        {
+            schema_version = 1,
+            roots = crawl.Roots,
+            incoming_reference_count = rootIncomingRefs.Count,
+            references = rootIncomingRefs
+        });
+
+        log?.Invoke($"Entity logic exported: {compCount} component JSONs, {semPropCount} light/visibility/shader properties, {meshToPartName.Count} named mesh parts, {reverseControllers.Count} material/part reverse-refs, {rootIncomingRefs.Count} root incoming refs, {graphEntryPoints.Count} graph entry points");
+        return new EntityLogicExportResult(
+            compCount,
+            semPropCount,
+            reverseControllers.Count,
+            meshToPartName,
+            componentTypeNames.OrderBy(x => x).ToList(),
+            rootIncomingRefs.Count,
+            entityTypeNames.OrderBy(x => x).ToList(),
+            graphEntryPoints);
     }
 
     private static void CollectConcreteMeshes(

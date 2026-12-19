@@ -784,7 +784,7 @@ internal static class Program
 
         ct.ThrowIfCancellationRequested();
         log?.Invoke($"=== Step 1: Crawling {roots.Count} root(s) -> {targetRoot} ===");
-        var crawl = EntityCrawler.Crawl(game, roots, new CrawlOptions(), log, ct);
+        var crawl = EntityCrawler.Crawl(game, roots, new CrawlOptions { IncludeEdgesInReport = true }, log, ct);
         PackerJson.WriteFile(Path.Combine(targetRoot, "crawl_summary.json"), crawl);
 
         ct.ThrowIfCancellationRequested();
@@ -845,8 +845,16 @@ internal static class Program
         if (!req.NoExeAnalysis)
         {
             ct.ThrowIfCancellationRequested();
-            log?.Invoke("=== Step 7: Analyzing native DS2.exe components, event-label Xrefs & state machines ===");
-            stateRes = StateMachineExporter.Export(gameDir, req.Profile, logicRes.ComponentTypeNames, animRes?.DiscoveredEventLabels, targetRoot, log);
+            log?.Invoke("=== Step 7: Analyzing native DS2.exe components/entities, event-label Xrefs, fullgame.dll graph exports & state machines ===");
+            stateRes = StateMachineExporter.Export(
+                gameDir,
+                req.Profile,
+                logicRes.ComponentTypeNames,
+                animRes?.DiscoveredEventLabels,
+                targetRoot,
+                log,
+                entityTypeNames: logicRes.EntityTypeNames,
+                graphEntryPoints: logicRes.GraphEntryPoints);
         }
 
         ct.ThrowIfCancellationRequested();
@@ -859,7 +867,7 @@ internal static class Program
             new
             {
                 model,
-                entity_logic = new { logicRes.ComponentJsonsExported, logicRes.SemanticPropertiesExtracted, logicRes.MaterialReverseRefsFound },
+                entity_logic = new { logicRes.ComponentJsonsExported, logicRes.SemanticPropertiesExtracted, logicRes.MaterialReverseRefsFound, logicRes.RootIncomingRefsFound, graph_entry_points = logicRes.GraphEntryPoints?.Count ?? 0 },
                 textures = new { texMat.DdsExported, texMat.PngExported, texMat.UnpackedChannelPngs, texMat.DeduplicatedDds, texMat.DeduplicatedPngs, texMat.FailedTextures, materials = texMat.MaterialsByShadingGroupId.Count },
                 fx = fxRes,
                 animations = animRes,
