@@ -28,18 +28,7 @@ public sealed record FoundTypeObject(
 public static class EntityFinder
 {
     public static List<string> FindMatchingTypeNames(DecimaGame game, string pattern)
-    {
-        var matches = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in game.Graph.Groups)
-        {
-            foreach (var t in group.Types)
-            {
-                if (t.Name.Contains(pattern, StringComparison.OrdinalIgnoreCase))
-                    matches.Add(t.Name);
-            }
-        }
-        return matches.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
-    }
+        => RttiTypeIndex.GetOrBuild(game).FindMatchingTypeNames(pattern);
 
     public static List<FoundTypeObject> FindByTypePattern(
         DecimaGame game,
@@ -82,9 +71,10 @@ public static class EntityFinder
         }
         else
         {
+            var rttiIndex = RttiTypeIndex.GetOrBuild(game);
             var matchedTypes = exactType
                 ? new List<string> { pattern }
-                : FindMatchingTypeNames(game, pattern);
+                : rttiIndex.FindMatchingTypeNames(pattern);
             matchedTypeCount = matchedTypes.Count;
 
             hits = [];
@@ -93,73 +83,34 @@ public static class EntityFinder
                 foreach (var typeName in matchedTypes)
                 {
                     if (hits.Count >= limit) break;
-                    try
-                    {
-                        foreach (var (id, type) in game.FindObjects(typeName, includeDerived: false))
-                        {
-                            hits.Add((id, type.Name, null));
-                            if (hits.Count >= limit) break;
-                        }
-                    }
-                    catch
-                    {
-                        // Ignore non-compound types.
-                    }
+                    var ids = rttiIndex.GetObjects(typeName, ignoreCase: exactType);
+                    for (var i = 0; i < ids.Count && hits.Count < limit; i++)
+                        hits.Add((ids[i], typeName, null));
                 }
             }
             else
             {
-                // Round-robin across matched types so a high-count type cannot starve the
-                // remaining matched types out of the limited result window.
-                var enumerators = new List<IEnumerator<(ObjectId Id, ClassTypeInfo Type)>>();
-                try
+                // Round-robin across matched types using O(1) L1 inverted index so no single
+                // high-count type starves later types out of the limited result window.
+                var buckets = new List<(string TypeName, IReadOnlyList<ObjectId> Ids)>(matchedTypes.Count);
+                foreach (var typeName in matchedTypes)
                 {
-                    foreach (var typeName in matchedTypes)
-                    {
-                        try
-                        {
-                            enumerators.Add(game.FindObjects(typeName, includeDerived: false).GetEnumerator());
-                        }
-                        catch
-                        {
-                            // Ignore non-compound types.
-                        }
-                    }
-
-                    var active = new List<IEnumerator<(ObjectId Id, ClassTypeInfo Type)>>(enumerators);
-                    while (hits.Count < limit && active.Count > 0)
-                    {
-                        for (var i = 0; i < active.Count && hits.Count < limit; i++)
-                        {
-                            var enumerator = active[i];
-                            bool hasNext;
-                            try
-                            {
-                                hasNext = enumerator.MoveNext();
-                            }
-                            catch
-                            {
-                                // FindObjects is a lazy iterator: non-compound types throw on first MoveNext.
-                                hasNext = false;
-                            }
-
-                            if (!hasNext)
-                            {
-                                active.RemoveAt(i--);
-                                continue;
-                            }
-
-                            var (id, type) = enumerator.Current;
-                            hits.Add((id, type.Name, null));
-                        }
-                    }
+                    var ids = rttiIndex.GetObjects(typeName);
+                    if (ids.Count > 0)
+                        buckets.Add((typeName, ids));
                 }
-                finally
+
+                for (var round = 0; hits.Count < limit && buckets.Count > 0; round++)
                 {
-                    foreach (var enumerator in enumerators)
+                    for (var i = 0; i < buckets.Count && hits.Count < limit; i++)
                     {
-                        try { enumerator.Dispose(); }
-                        catch { /* best-effort cleanup */ }
+                        var (typeName, ids) = buckets[i];
+                        if (round >= ids.Count)
+                        {
+                            buckets.RemoveAt(i--);
+                            continue;
+                        }
+                        hits.Add((ids[round], typeName, null));
                     }
                 }
             }
@@ -171,8 +122,11 @@ public static class EntityFinder
         }
 
         // Batch reverse-reference scans per group so each group is read at most once.
+        // Skip objects that are already *EntityResource themselves: they don't need an expensive
+        // full-group owner reverse scan just to discover they are an EntityResource.
+        var nonEntityHits = hits.Where(h => !h.TypeName.EndsWith("EntityResource", StringComparison.Ordinal)).ToList();
         var ownersByTarget = new Dictionary<ObjectId, List<OwnerEntityHit>>();
-        foreach (var grp in hits.GroupBy(h => h.Id.GroupId))
+        foreach (var grp in nonEntityHits.GroupBy(h => h.Id.GroupId))
         {
             var targets = grp.Select(h => h.Id).ToHashSet();
             var groupsToScan = new List<int> { grp.Key };
@@ -218,22 +172,17 @@ public static class EntityFinder
         out int matchedTypeCount)
     {
         var targetPattern = pattern?.Trim() ?? "";
+        var rttiIndex = RttiTypeIndex.GetOrBuild(game);
         var sourceTypes = exactIncomingType
             ? new List<string> { incomingPattern }
-            : FindMatchingTypeNames(game, incomingPattern);
+            : rttiIndex.FindMatchingTypeNames(incomingPattern);
 
         var sources = new List<(ObjectId Id, string TypeName)>();
         foreach (var sourceType in sourceTypes)
         {
-            try
-            {
-                foreach (var (id, type) in game.FindObjects(sourceType, includeDerived: false))
-                    sources.Add((id, type.Name));
-            }
-            catch
-            {
-                // Ignore non-compound types.
-            }
+            var ids = rttiIndex.GetObjects(sourceType, ignoreCase: exactIncomingType);
+            for (var i = 0; i < ids.Count; i++)
+                sources.Add((ids[i], sourceType));
         }
 
         var groupCache = sharedGroupCache ?? new Dictionary<int, IReadOnlyList<TypedObject>>();

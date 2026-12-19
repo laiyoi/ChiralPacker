@@ -21,6 +21,14 @@ internal static class UiServer
     private static DecimaGame? _cachedGame;
     private static string? _cachedGameDir;
     private static WwiseBankIndexer? _cachedBankIndexer;
+    private static TexturePathIndex? _cachedTextureIndex;
+    private static readonly object IndexLock = new();
+    private static bool _indexBuilding;
+    private static int _indexGroupsDone;
+    private static int _indexGroupsTotal;
+    private static int _indexSetsDone;
+    private static int _indexPathsDone;
+    private static string? _indexLastError;
     private static readonly Dictionary<int, IReadOnlyList<TypedObject>> _previewGroupCache = [];
     private static readonly LinkedList<int> _previewGroupLru = new();
     private const int PreviewGroupCacheLimit = 10;
@@ -388,7 +396,12 @@ internal static class UiServer
                 lock (GameLock)
                 {
                     var game = GetOrOpenGame(gd);
-                    var hits = ModelPartFinder.FindPartsByTexturePath(game, keyword, scopeGroup, includeParents, limit, maxHops, null);
+                    TrimPreviewGroupCache();
+                    var texIdx = _cachedTextureIndex ??= TexturePathIndex.TryLoad(gd);
+                    var hits = ModelPartFinder.FindPartsByTexturePath(
+                        game, keyword, scopeGroup, includeParents, limit, maxHops, null,
+                        textureIndex: texIdx, sharedGroupCache: _previewGroupCache);
+                    TrimPreviewGroupCache();
                     sw.Stop();
                     resultPayload = new
                     {
@@ -396,6 +409,7 @@ internal static class UiServer
                         count = hits.Count,
                         elapsed_ms = sw.ElapsedMilliseconds,
                         mount_count = _mountCount,
+                        used_texture_index = texIdx is not null,
                         hits = hits.Select(h => new
                         {
                             texture_set_id = h.TextureSetId,
@@ -407,6 +421,130 @@ internal static class UiServer
                 }
 
                 await WriteJsonAsync(res, resultPayload);
+                return;
+            }
+
+            if (req.HttpMethod == "GET" && path == "/api/index/status")
+            {
+                var gd = req.QueryString["gameDir"]?.Trim();
+                if (string.IsNullOrWhiteSpace(gd)) gd = !string.IsNullOrWhiteSpace(_cachedGameDir) ? _cachedGameDir : defaultGameDir;
+                TexturePathIndex? idx = null;
+                if (!string.IsNullOrWhiteSpace(gd))
+                {
+                    lock (GameLock)
+                    {
+                        if (_cachedTextureIndex is not null &&
+                            string.Equals(_cachedTextureIndex.Fingerprint, TexturePathIndex.ComputeGameFingerprint(gd), StringComparison.OrdinalIgnoreCase))
+                        {
+                            idx = _cachedTextureIndex;
+                        }
+                        else
+                        {
+                            idx = TexturePathIndex.TryLoad(gd);
+                            if (idx is not null && string.Equals(_cachedGameDir, Path.GetFullPath(gd), StringComparison.OrdinalIgnoreCase))
+                                _cachedTextureIndex = idx;
+                        }
+                    }
+                }
+
+                object payload;
+                lock (IndexLock)
+                {
+                    payload = new
+                    {
+                        ready = idx is not null,
+                        building = _indexBuilding,
+                        groups_done = _indexGroupsDone,
+                        groups_total = _indexGroupsTotal,
+                        texture_sets = idx?.TextureSetCount ?? _indexSetsDone,
+                        texture_paths = idx?.TexturePathCount ?? _indexPathsDone,
+                        built_utc = idx?.BuiltUtc.ToString("O"),
+                        file_path = idx?.FilePath ?? (string.IsNullOrWhiteSpace(gd) ? null : TexturePathIndex.GetIndexFilePath(gd)),
+                        last_error = _indexLastError
+                    };
+                }
+                await WriteJsonAsync(res, payload);
+                return;
+            }
+
+            if (req.HttpMethod == "POST" && path == "/api/index/build")
+            {
+                var body = await ReadBodyJsonAsync(req);
+                var gd = ResolveGameDir(GetStr(body, "gameDir"), defaultGameDir);
+                var force = GetBool(body, "force", false);
+
+                bool alreadyBuilding;
+                lock (IndexLock)
+                {
+                    alreadyBuilding = _indexBuilding;
+                    if (!alreadyBuilding)
+                    {
+                        _indexBuilding = true;
+                        _indexGroupsDone = 0;
+                        _indexGroupsTotal = 0;
+                        _indexSetsDone = 0;
+                        _indexPathsDone = 0;
+                        _indexLastError = null;
+                    }
+                }
+
+                if (!alreadyBuilding)
+                {
+                    _ = Task.Run(() =>
+                    {
+                        try
+                        {
+                            TexturePathIndex built;
+                            lock (GameLock)
+                            {
+                                var game = GetOrOpenGame(gd);
+                                if (!force)
+                                {
+                                    var existing = TexturePathIndex.TryLoad(gd);
+                                    if (existing is not null)
+                                    {
+                                        _cachedTextureIndex = existing;
+                                        lock (IndexLock)
+                                        {
+                                            _indexSetsDone = existing.TextureSetCount;
+                                            _indexPathsDone = existing.TexturePathCount;
+                                            _indexBuilding = false;
+                                        }
+                                        return;
+                                    }
+                                }
+
+                                built = TexturePathIndex.BuildAndSave(game, gd, onProgress: p =>
+                                {
+                                    lock (IndexLock)
+                                    {
+                                        _indexGroupsDone = p.GroupsProcessed;
+                                        _indexGroupsTotal = p.TotalGroups;
+                                        _indexSetsDone = p.TextureSetsIndexed;
+                                        _indexPathsDone = p.TexturePathsIndexed;
+                                    }
+                                });
+                                _cachedTextureIndex = built;
+                            }
+                            lock (IndexLock)
+                            {
+                                _indexSetsDone = built.TextureSetCount;
+                                _indexPathsDone = built.TexturePathCount;
+                                _indexBuilding = false;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            lock (IndexLock)
+                            {
+                                _indexLastError = ex.Message;
+                                _indexBuilding = false;
+                            }
+                        }
+                    });
+                }
+
+                await WriteJsonAsync(res, new { started = !alreadyBuilding, building = true });
                 return;
             }
 
@@ -773,12 +911,16 @@ internal static class UiServer
 
         _cachedGame?.Dispose();
         _cachedBankIndexer = null;
+        _cachedTextureIndex = null;
         _previewGroupCache.Clear();
         _previewGroupLru.Clear();
         var tools = ToolLocator.Resolve();
         _cachedGame = DecimaGame.Open(full, tools.TypesJson, tools.ExtensionsJson);
         _cachedGameDir = full;
         _mountCount++;
+        // Pre-warm L1 RTTI inverted index in memory and load L2 persistent TextureSet index if present.
+        _ = RttiTypeIndex.GetOrBuild(_cachedGame);
+        _cachedTextureIndex = TexturePathIndex.TryLoad(full);
         return _cachedGame;
     }
 

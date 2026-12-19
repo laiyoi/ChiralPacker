@@ -187,11 +187,18 @@ public static class ModelPartFinder
         bool includeParentGroups = true,
         int limit = 50,
         int maxHops = 5,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        TexturePathIndex? textureIndex = null,
+        Dictionary<int, IReadOnlyList<TypedObject>>? sharedGroupCache = null)
     {
         var matchedSets = new List<(ObjectId SetId, List<string> Paths)>();
 
-        if (scopeGroupId.HasValue)
+        if (textureIndex is not null)
+        {
+            log?.Invoke($"Searching persistent TextureSet index ({textureIndex.TextureSetCount} sets, {textureIndex.TexturePathCount} paths) for '{keyword}'...");
+            matchedSets = textureIndex.Search(keyword, scopeGroupId, limit);
+        }
+        else if (scopeGroupId.HasValue)
         {
             var gid = scopeGroupId.Value;
             log?.Invoke($"Scanning TextureSet objects in group {gid} for '{keyword}'...");
@@ -204,7 +211,7 @@ public static class ModelPartFinder
 
                 if (wanted.Count > 0)
                 {
-                    var objs = game.ReadGroupFiltered(gid, wanted, readSubgroups: false, collectPayload: false);
+                    var objs = game.ReadGroupFiltered(gid, wanted, readSubgroups: false, collectPayload: true);
                     foreach (var i in wanted.OrderBy(x => x))
                     {
                         if (i >= objs.Count) continue;
@@ -224,13 +231,13 @@ public static class ModelPartFinder
         else
         {
             log?.Invoke($"Scanning TextureSet objects across game for '{keyword}' (limit {limit})...");
-            var allSets = game.FindObjects("TextureSet", includeDerived: false).ToList();
-            foreach (var grp in allSets.GroupBy(x => x.Id.GroupId).OrderBy(g => g.Key))
+            var allSets = RttiTypeIndex.GetOrBuild(game).GetObjects("TextureSet");
+            foreach (var grp in allSets.GroupBy(id => id.GroupId).OrderBy(g => g.Key))
             {
-                var wanted = grp.Select(x => x.Id.ObjectIndex).ToHashSet();
+                var wanted = grp.Select(id => id.ObjectIndex).ToHashSet();
                 var objs = game.ReadGroupFiltered(grp.Key, wanted, readSubgroups: false, collectPayload: true);
                 var valid = Math.Min(game.ValidObjectCount(grp.Key), objs.Count);
-                foreach (var (oid, _) in grp)
+                foreach (var oid in grp)
                 {
                     if (oid.ObjectIndex >= valid) continue;
                     var o = objs[oid.ObjectIndex];
@@ -266,6 +273,7 @@ public static class ModelPartFinder
             }
         }
 
+        var groupCache = sharedGroupCache ?? new Dictionary<int, IReadOnlyList<TypedObject>>();
         var indexedGroups = new HashSet<int>();
         var reverseEdges = new Dictionary<ObjectId, List<(ObjectId SourceId, string SourceType)>>();
 
@@ -273,7 +281,11 @@ public static class ModelPartFinder
         {
             if (!indexedGroups.Add(gid)) return;
             if (!game.Graph.TryGroup(gid, out _)) return;
-            var objs = game.ReadGroup(gid, readSubgroups: false);
+            if (!groupCache.TryGetValue(gid, out var objs))
+            {
+                objs = game.ReadGroup(gid, readSubgroups: false);
+                groupCache[gid] = objs;
+            }
             var valid = Math.Min(game.ValidObjectCount(gid), objs.Count);
             for (var i = 0; i < valid; i++)
             {

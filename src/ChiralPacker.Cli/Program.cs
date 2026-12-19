@@ -32,6 +32,7 @@ internal static class Program
                 "list-parts" => RunListParts(rest),
                 "find-part" => RunFindPart(rest),
                 "find-owner" => RunFindOwner(rest),
+                "index" => RunIndex(rest),
                 "crawl" => RunCrawl(rest),
                 "dump" => RunDump(rest),
                 "pack" => RunPack(rest),
@@ -365,7 +366,10 @@ internal static class Program
 
         var tools = ToolLocator.Resolve();
         using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
-        var hits = ModelPartFinder.FindPartsByTexturePath(game, keyword, scopeGroup, includeParents, limit, maxHops, Console.WriteLine);
+        var texIndex = TexturePathIndex.TryLoad(gameDir);
+        var hits = ModelPartFinder.FindPartsByTexturePath(
+            game, keyword, scopeGroup, includeParents, limit, maxHops, Console.WriteLine,
+            textureIndex: texIndex);
         Console.WriteLine($"\nFound {hits.Count} TextureSet hit(s) matching '{keyword}':");
         foreach (var h in hits)
         {
@@ -913,6 +917,65 @@ internal static class Program
         return new ObjectId(g, idx);
     }
 
+    private static int RunIndex(string[] args)
+    {
+        string? gameDir = null;
+        string? cacheDir = null;
+        var force = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--game-dir" when i + 1 < args.Length: gameDir = args[++i]; break;
+                case "--cache-dir" when i + 1 < args.Length: cacheDir = args[++i]; break;
+                case "--force": force = true; break;
+            }
+        }
+
+        gameDir ??= Environment.GetEnvironmentVariable("CHIRALPACKER_GAME_DIR");
+        if (string.IsNullOrWhiteSpace(gameDir))
+            throw new ArgumentException("Missing --game-dir (or CHIRALPACKER_GAME_DIR).");
+
+        if (!force)
+        {
+            var existing = TexturePathIndex.TryLoad(gameDir, cacheDir);
+            if (existing is not null)
+            {
+                Console.WriteLine($"TextureSet index already up to date (use --force to rebuild):");
+                Console.WriteLine($"  file         : {existing.FilePath}");
+                Console.WriteLine($"  fingerprint  : {existing.Fingerprint}");
+                Console.WriteLine($"  built_utc    : {existing.BuiltUtc:O}");
+                Console.WriteLine($"  texture_sets : {existing.TextureSetCount}");
+                Console.WriteLine($"  texture_paths: {existing.TexturePathCount}");
+                return 0;
+            }
+        }
+
+        var tools = ToolLocator.Resolve();
+        Console.WriteLine($"Opening DS2 game: {gameDir}");
+        using var game = DecimaGame.Open(gameDir, tools.TypesJson, tools.ExtensionsJson);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var lastReport = 0;
+        var built = TexturePathIndex.BuildAndSave(game, gameDir, cacheDir, p =>
+        {
+            if (p.GroupsProcessed == p.TotalGroups || p.GroupsProcessed - lastReport >= 50)
+            {
+                lastReport = p.GroupsProcessed;
+                Console.WriteLine($"  [{p.GroupsProcessed}/{p.TotalGroups} groups] {p.TextureSetsIndexed} TextureSets, {p.TexturePathsIndexed} paths...");
+            }
+        });
+        sw.Stop();
+
+        Console.WriteLine($"\nBuilt persistent TextureSet index in {sw.Elapsed.TotalSeconds:F2}s:");
+        Console.WriteLine($"  file         : {built.FilePath}");
+        Console.WriteLine($"  fingerprint  : {built.Fingerprint}");
+        Console.WriteLine($"  texture_sets : {built.TextureSetCount}");
+        Console.WriteLine($"  texture_paths: {built.TexturePathCount}");
+        return 0;
+    }
+
     private static int UnknownCommand(string cmd)
     {
         Console.Error.WriteLine($"Unknown command: {cmd}");
@@ -933,6 +996,7 @@ Usage:
   chiralpacker list-parts --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--filter <kw>] [--out <file.json>]
   chiralpacker find-part  <texture_keyword> --game-dir <dir> [--group <gid>] [--limit 50] [--no-parents] [--max-hops 5]
   chiralpacker find-owner <group:index> --game-dir <dir> [--no-parents] [--max-hops 6]
+  chiralpacker index      --game-dir <dir> [--force] [--cache-dir <dir>]
   chiralpacker crawl --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <file.json>] [--max-depth N] [--max-probe-depth N] [--edges]
   chiralpacker dump  --game-dir <dir> --ids <g:i,...> [--resolve-uuids <uuid,...>] [--out <dir>]
   chiralpacker pack  --game-dir <dir> (--root <g:i>... | --profile <name|path>) [--out <dir>] [--name <bundle>] [--shared-dir <dir> | --no-shared] [--exclude-common-paint] [--all-lods] [--no-png] [--flip-normal-y]

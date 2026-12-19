@@ -644,6 +644,10 @@
     </div>
 
     <div class="topbar-right">
+      <button class="pill" id="texIndexPill" onclick="triggerBuildTextureIndex()" title="持久化贴图文件名 -> TextureSet 坐标索引（一次构建，后续全游戏搜贴图毫秒级）">
+        <span class="dot warn" id="texIndexDot"></span>
+        <span id="texIndexText">构建贴图索引</span>
+      </button>
       <button class="pill" id="mountPill" onclick="openSettings()" title="查看或切换游戏目录（进程内复用单次挂载）">
         <span class="dot" id="mountDot"></span>
         <span id="mountText">未挂载游戏</span>
@@ -722,7 +726,7 @@
                 <label class="chk"><input type="checkbox" id="qr_exact" /> 精确</label>
                 <label class="chk"><input type="checkbox" id="qr_exactIncoming" /> 精确来源</label>
                 <label class="chk"><input type="checkbox" id="qr_parents" /> 含父类</label>
-                <label class="chk"><input type="checkbox" id="qr_noOwners" /> 不反查实体</label>
+                <label class="chk"><input type="checkbox" id="qr_noOwners" checked /> 不反查实体 (极速)</label>
               </div>
               <div class="row">
                 <span class="muted">上限</span><input id="qr_limit" type="number" value="60" min="1" max="500" style="width:70px;" />
@@ -1071,6 +1075,7 @@ async function init() {
     }
     updateMountBadge(info.game_mounted, info.mount_count, info.mounted_game_dir);
     appendLog(`已连接 ChiralPacker Studio 本地后端 (工作目录: ${info.cwd})`, 'log-sys');
+    refreshTextureIndexStatus();
     if ($('g_gameDir').value && !info.game_mounted) {
       // Silently pre-mount once in background so first search/preview is instant!
       mountGameNow(true);
@@ -1126,6 +1131,7 @@ async function mountGameNow(silent = false) {
       : `首次挂载完成 (${data.elapsed_ms}ms)，后续操作 0 重复挂载`;
     if (!silent) $('docStatus').textContent = msg;
     appendLog('[Mount] ' + msg, 'log-ok');
+    refreshTextureIndexStatus();
   } catch (e) {
     $('mountDot').className = 'dot err';
     $('mountText').textContent = '挂载失败';
@@ -1263,7 +1269,7 @@ async function searchParts() {
         };
       });
     }
-    $('expStatus').textContent = `部件查询: ${data.count} 条 · ${data.elapsed_ms}ms`;
+    $('expStatus').textContent = `${data.used_texture_index ? '⚡ 贴图索引查询' : '部件查询'}: ${data.count} 条 · ${data.elapsed_ms}ms`;
     renderExplorerResults();
   } catch (e) {
     $('expStatus').textContent = '查询失败: ' + e.message;
@@ -2029,6 +2035,65 @@ function startDump() {
     uuids,
     outDir: $('d_out').value.trim() || 'out/dump'
   }, `Dump ${ids.length} 对象`);
+}
+
+let _texIndexPollTimer = null;
+let _texIndexReady = false;
+
+async function refreshTextureIndexStatus() {
+  try {
+    const qs = new URLSearchParams({ gameDir: $('g_gameDir').value.trim() });
+    const r = await fetch('/api/index/status?' + qs.toString());
+    if (!r.ok) return;
+    const d = await r.json();
+    _texIndexReady = !!d.ready;
+    if (d.building) {
+      const pct = d.groups_total > 0 ? Math.round((d.groups_done / d.groups_total) * 100) : 0;
+      $('texIndexDot').className = 'dot warn';
+      $('texIndexText').textContent = d.groups_total > 0
+        ? `索引中 ${pct}% (${d.groups_done}/${d.groups_total})`
+        : '正在建贴图索引…';
+      $('texIndexPill').title = `正在扫描 TextureSet 组: ${d.groups_done}/${d.groups_total} · 已收录 ${d.texture_sets} 个 TextureSet / ${d.texture_paths} 条贴图路径`;
+      if (!_texIndexPollTimer) {
+        _texIndexPollTimer = setTimeout(() => { _texIndexPollTimer = null; refreshTextureIndexStatus(); }, 800);
+      }
+      return;
+    }
+    if (d.last_error) {
+      $('texIndexDot').className = 'dot err';
+      $('texIndexText').textContent = '索引构建失败';
+      $('texIndexPill').title = '错误: ' + d.last_error;
+      return;
+    }
+    if (d.ready) {
+      $('texIndexDot').className = 'dot ok';
+      $('texIndexText').textContent = `贴图索引 (${d.texture_sets})`;
+      $('texIndexPill').title = `贴图索引已就绪\nTextureSet: ${d.texture_sets}\n贴图路径: ${d.texture_paths}\n文件: ${d.file_path}\n点击可强制重建`;
+    } else {
+      $('texIndexDot').className = 'dot warn';
+      $('texIndexText').textContent = '构建贴图索引';
+      $('texIndexPill').title = '尚未建立持久化贴图路径索引，点击一次性构建（约 15~40s），建好后全游戏搜贴图秒出';
+    }
+  } catch {}
+}
+
+async function triggerBuildTextureIndex() {
+  saveSettings();
+  const gd = $('g_gameDir').value.trim();
+  if (!gd) { openSettings(); return; }
+  if (_texIndexReady && !confirm('贴图索引已存在，是否强制重新扫描并重建？')) return;
+  try {
+    const r = await fetch('/api/index/build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameDir: gd, force: _texIndexReady })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    appendLog('[Index] 已启动全游戏 TextureSet 贴图路径持久化索引构建…', 'log-sys');
+    refreshTextureIndexStatus();
+  } catch (e) {
+    appendLog('[Index Error] ' + e.message, 'log-err');
+  }
 }
 
 async function runDoctor() {
