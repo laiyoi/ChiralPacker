@@ -56,6 +56,9 @@ def main() -> int:
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation degrees (default: 18).")
     p.add_argument("--cam-distance-scale", type=float, default=1.25, help="Camera distance multiplier (default: 1.25).")
     p.add_argument("--lens", type=float, default=50.0, help="Camera lens mm (default: 50).")
+    p.add_argument("--no-orbit", action="store_true", help="Disable camera Z-axis orbit during animation renders.")
+    p.add_argument("--orbit-min-dps", type=float, default=18.0, help="Minimum camera Z-orbit speed in deg/sec (default: 18).")
+    p.add_argument("--orbit-max-dps", type=float, default=45.0, help="Maximum camera Z-orbit speed in deg/sec for short clips (default: 45).")
     p.add_argument("--max-clips", type=int, default=0, help="Max clips to render (0 = all).")
     p.add_argument("--filter", default="", help="Substring filter for SMD filenames.")
     p.add_argument("--skip-existing", action="store_true", help="Skip clips already rendered.")
@@ -84,8 +87,12 @@ def main() -> int:
             "--cam-elevation", str(args.cam_elevation),
             "--cam-distance-scale", str(args.cam_distance_scale),
             "--lens", str(args.lens),
+            "--orbit-min-dps", str(args.orbit_min_dps),
+            "--orbit-max-dps", str(args.orbit_max_dps),
             "--max-clips", str(args.max_clips),
         ]
+        if args.no_orbit:
+            cmd.append("--no-orbit")
         if args.blend:
             cmd.append("--reuse-scene")
         if args.cast:

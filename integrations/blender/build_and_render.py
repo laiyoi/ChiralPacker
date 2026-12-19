@@ -46,6 +46,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation angle in degrees (default: 18).")
     p.add_argument("--cam-distance-scale", type=float, default=1.25, help="Multiplier on auto-fitted camera distance (default: 1.25).")
     p.add_argument("--lens", type=float, default=50.0, help="Camera focal length in mm (default: 50).")
+    p.add_argument("--no-orbit", action="store_true", help="Disable camera Z-axis turntable orbit during animation renders.")
+    p.add_argument("--orbit-min-dps", type=float, default=18.0, help="Minimum camera Z-orbit speed in deg/sec (default: 18).")
+    p.add_argument("--orbit-max-dps", type=float, default=45.0, help="Maximum camera Z-orbit speed in deg/sec for short clips (default: 45).")
     p.add_argument("--max-clips", type=int, default=0, help="Optional cap on number of animation clips to render (0 = all).")
     p.add_argument("--filter", default="", help="Optional case-insensitive substring filter on SMD filenames.")
     p.add_argument("--skip-existing", action="store_true", help="Skip clips whose rendered .mkv already exists.")
@@ -363,6 +366,14 @@ def setup_world_lights_and_camera(
         else:
             print(f"  Attached CameraTarget to model object '{anchor_obj.name}'")
 
+    # --- Orbit rig parented to CameraTarget so camera orbits smoothly around Z while following model ---
+    orbit_rig = bpy.data.objects.new("CameraOrbitRig", None)
+    orbit_rig.location = center
+    orbit_rig.rotation_mode = "XYZ"
+    scene.collection.objects.link(orbit_rig)
+    orbit_rig.parent = target
+    orbit_rig.matrix_parent_inverse = target.matrix_world.inverted()
+
     # --- Auto-fitted Camera ---
     cam_data = bpy.data.cameras.new("PreviewCamera")
     cam_data.lens = lens_mm
@@ -387,6 +398,8 @@ def setup_world_lights_and_camera(
     cam_data.clip_start = max(0.01, radius * 0.01)
     cam_data.clip_end = max(1000.0, dist * 20.0)
     scene.collection.objects.link(cam_obj)
+    cam_obj.parent = orbit_rig
+    cam_obj.matrix_parent_inverse = orbit_rig.matrix_world.inverted()
 
     track = cam_obj.constraints.new(type="TRACK_TO")
     track.target = target
@@ -530,6 +543,66 @@ def import_smd_on_armature(arm: bpy.types.Object, smd_path: Path) -> bool:
         except Exception:
             continue
     return False
+
+
+def set_action_linear_interpolation(action: bpy.types.Action | None) -> None:
+    """Set all keyframes in an Action to LINEAR interpolation (compatible with Blender 4.x & 5.x)."""
+    if action is None:
+        return
+    if hasattr(action, "layers"):
+        for layer in action.layers:
+            for strip in layer.strips:
+                for cb in strip.channelbags:
+                    for fc in cb.fcurves:
+                        for kp in fc.keyframe_points:
+                            kp.interpolation = "LINEAR"
+    elif hasattr(action, "fcurves"):
+        for fc in action.fcurves:
+            for kp in fc.keyframe_points:
+                kp.interpolation = "LINEAR"
+
+
+def apply_camera_orbit_for_clip(
+    frame_start: int,
+    frame_end: int,
+    fps: int,
+    min_dps: float,
+    max_dps: float,
+) -> float:
+    """
+    Keyframes CameraOrbitRig around Z for [frame_start, frame_end].
+    Targets one full 360-deg revolution over the clip duration, clamped to [min_dps, max_dps].
+    Returns actual angular speed in deg/sec (or 0 if CameraOrbitRig not found).
+    """
+    rig = bpy.data.objects.get("CameraOrbitRig")
+    if rig is None:
+        return 0.0
+
+    # Remove previous orbit action to keep clip renders clean
+    if rig.animation_data and rig.animation_data.action:
+        old_act = rig.animation_data.action
+        rig.animation_data.action = None
+        try:
+            bpy.data.actions.remove(old_act)
+        except Exception:
+            pass
+
+    rig.rotation_mode = "XYZ"
+    frame_span = max(frame_end - frame_start, 1)
+    duration_sec = frame_span / max(fps, 1)
+    ideal_dps = 360.0 / duration_sec
+    effective_max = max(max_dps, min_dps)
+    dps = max(min_dps, min(ideal_dps, effective_max))
+    total_rad = math.radians(dps * duration_sec)
+
+    rig.rotation_euler = (0.0, 0.0, 0.0)
+    rig.keyframe_insert(data_path="rotation_euler", index=2, frame=frame_start)
+    rig.rotation_euler = (0.0, 0.0, total_rad)
+    rig.keyframe_insert(data_path="rotation_euler", index=2, frame=frame_end)
+
+    if rig.animation_data:
+        set_action_linear_interpolation(rig.animation_data.action)
+    return dps
 
 
 def configure_render_settings(res_w: int, res_h: int, fps: int, samples: int) -> None:
@@ -733,9 +806,14 @@ def main() -> None:
         scene.frame_start = min_f
         scene.frame_end = max_f
         scene.render.filepath = str(out_mkv)
+        orbit_info = ""
+        if not args.no_orbit:
+            dps = apply_camera_orbit_for_clip(min_f, max_f, args.fps, args.orbit_min_dps, args.orbit_max_dps)
+            if dps > 0:
+                orbit_info = f", orbit={dps:.1f}deg/s"
         scene.frame_set(min_f)
 
-        print(f"  [{idx}/{len(smd_files)}] Rendering {smd_path.name} ({min_f}-{max_f}, {frame_count}f) on '{arm.name}'...")
+        print(f"  [{idx}/{len(smd_files)}] Rendering {smd_path.name} ({min_f}-{max_f}, {frame_count}f{orbit_info}) on '{arm.name}'...")
         try:
             bpy.ops.render.render(animation=True)
             entry["status"] = "rendered"
