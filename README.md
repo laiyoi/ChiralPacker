@@ -11,14 +11,19 @@
 ## 核心特性
 
 - **跨组依赖自动抓取（Cross-Group BFS）**：从 `EntityResource`（或任意子资源）出发，按类型语义边界自动收集下游资产，不会失控拖出整张地图或无关常驻资源。
-- **零依赖可视化 HTML GUI**：运行 `chiralpacker ui` 或双击 [`ui/start-gui.bat`](ui/start-gui.bat) 即可在浏览器中使用图形界面勾选参数、搜索实体、按音频名反查坐标并实时查看流式日志；也支持离线双击打开 [`ui/index.html`](ui/index.html) 作为命令生成器使用。
+- **三栏一体化 Studio GUI 与 3D 实时预览**：运行 `chiralpacker ui` 或双击 [`ui/start-gui.bat`](ui/start-gui.bat) 启动本地 Web 工作台，支持**进程内持久化游戏挂载**（零重复挂载）、**3D 网格交互预览**、**RTTI / 部件贴图 / 音频名搜索**、**一键反查并评分最佳 Entity（`find-owner`）**、打包队列与实时日志；也支持离线双击打开 [`ui/index.html`](ui/index.html) 作为命令生成器。
+- **L1/L2 双层极速索引**：
+  - **L1 内存 RTTI 倒排索引**：挂载时单次构建，按类型搜索支持**跨类型轮询采样（Round-Robin）**与 **Incoming 链接来源模糊过滤**（`--incoming`）。
+  - **L2 持久化贴图路径索引（`chiralpacker index`）**：按 `streaming_graph.core` 版本指纹将全游戏 `TextureSet` 贴图路径持久化缓存到 `.cache/`，一次构建后全游戏 `find-part` 贴图搜部件毫秒级命中。
 - **3D 模型与骨骼（`.cast`）**：自动解析流式高模缓冲，结合 `EdgeAnimSkeleton` 基础绑定姿态与 `ModelPartResource` 部件名直出 `.cast` 模型。
-- **材质与 `PackingInfo` 通道解包贴图（DDS + PNG）**：
+- **材质与 `PackingInfo` 通道解包贴图（DDS + PNG + SHA-256 去重）**：
   - 保留无损原始 `packed_dds/`，同时严格按 Decima `TextureSet` 的 `PackingInfo` 自动拆出语义通道 PNG（Color / Normal / Roughness / Reflectance / AO / Mask 等）。
   - 针对包内去掉蓝色通道的 BC5 双通道法线贴图，自动按单位向量公式 $Z = \sqrt{\max(0, 1 - X^2 - Y^2)}$ 重建 Z 分量（支持 `--flip-normal-y` 切换 DirectX / OpenGL 绿通道方向）。
+  - **SHA-256 内容哈希自动去重**：导出前对 packed DDS 与解包后的 RGBA PNG 分别校验内容哈希，自动合并不同对象 ID 下像素完全一致的重复贴图，避免生成冗余的 `_2.png` / 重复 `.dds`。
   - 默认启用 `<out>/_shared` 共享目录，自动归并跨实体复用的公共损伤/血迹/锈迹贴图。
 - **特效与曲线单独归档（`fx/`）**：将特效贴图及关联的 `RenderEffect`、粒子参数、曲线与渐变资源单独整理至 `fx/`。
-- **骨骼动画与完整事件时间轴（SMD + JSON）**：调用 EdgeAnim 工具链将动画转换为 `.smd`，同时导出所有 `SkeletonAnimationEvent` 的精确时间轴、标签与原始载荷。
+- **骨骼动画双路发现与完整事件时间轴（SMD + JSON）**：默认同时合并**实体正向动画组件**与**骨架反向引用（`Skeleton` Incoming）**的 `SkeletonAnimationResource` 并自动去重，调用 EdgeAnim 工具链生成带标准 `nodes` 头的 `.smd` 动画，同时导出 `animation_map.json`（完整事件时间轴、标签与原始载荷）。
+- **Blender 自动建工程与 FFmpeg 动画总览渲染（`integrations/blender/`）**：基于导出的 `.cast`、`materials.json` 与 `.smd` 自动搭建 PBR 节点、三点影棚光与自适应包围盒摄像机并保存 `.blend`，逐条渲染动画后由 FFmpeg 在左上角叠加动画名与帧数并拼接成总览 `.mp4`。
 - **Wwise 音频闭环与 DualSense 振动轨自动剥离**：
   - 自动裁剪 `.bnk` 尾部对齐补零，连同 `Init` bank（`1355168291`）调用 `wwiser` 生成便携 `.txtp` 并由 `vgmstream` 渲染 `.wav`。
   - **自动识别并剥离输出到 DualSense 手柄马达的 `Wwise Motion` (`0x01FB0007`) 振动轨**（可通过 `--export-haptics` 显式导出）。
@@ -59,9 +64,8 @@ dotnet build ChiralPacker.sln -c Release
 .\src\ChiralPacker.Cli\bin\Release\net10.0\chiralpacker.exe ui
 ```
 浏览器会自动打开 `http://127.0.0.1:5290/`：
-- 顶部填写一次游戏目录后自动记忆；
-- 支持 **Pack / Find / Find Audio / Crawl / Dump / Doctor** 全功能标签页；
-- 在 **Find** 或 **Find Audio** 中搜到的 `EntityResource` 坐标会生成可点击标签，一键填入 **Pack `--root`**。
+- 顶部填写一次游戏目录后自动记忆，并支持一键构建/查看 **L2 持久化贴图索引**状态；
+- 左侧支持 **音频反查 / 部件贴图 / RTTI（含 Incoming 来源模糊过滤）/ 预设** 搜索，中间支持 **3D 视口预览** 与 **🎯 反查最佳 Entity**，右侧提供打包队列与参数面板。
 
 ---
 
@@ -75,16 +79,38 @@ chiralpacker pack --profile bb_pod --game-dir "<DS2目录>"
 chiralpacker pack --profile odradek --game-dir "<DS2目录>"
 ```
 
-### 搜索未知实体并打包
+### 搜索未知实体、Incoming 过滤与反查最佳 Entity
 ```powershell
-# 1. 按类型关键词搜索并自动反查所属 EntityResource（可加 --save-profile 保存为预设）
-chiralpacker find coffin --game-dir "<DS2目录>"
+# 1. 按 RTTI 类型关键词搜索（跨匹配类型轮询采样；可加 --save-profile 保存为预设）
+chiralpacker find equip --no-owners --limit 60 --game-dir "<DS2目录>"
 
-# 2. 先预览依赖规模（可选）
-chiralpacker crawl --root 12345:67 --game-dir "<DS2目录>"
+# 2. 按 Incoming 来源类型模糊过滤（例如找被 *EquipmentManage* 引用的所有 EntityResource）
+chiralpacker find entityres --incoming equipmentmana --no-owners --game-dir "<DS2目录>"
 
-# 3. 打包目标 EntityResource（默认启用 out/_shared 归并公共贴图；加 --no-shared 可关闭）
-chiralpacker pack --root 12345:67 --name coffin_board --game-dir "<DS2目录>"
+# 3. 一次性构建 L2 持久化贴图路径索引，随后全游戏毫秒级按贴图名搜部件
+chiralpacker index --game-dir "<DS2目录>"
+chiralpacker find-part dollman --limit 20 --game-dir "<DS2目录>"
+
+# 4. 给定任意 ArtPartsData / ModelPart / Mesh 坐标，自动反查并评分推荐最佳 EntityResource
+chiralpacker find-owner 31232:0 --game-dir "<DS2目录>"
+
+# 5. 预览依赖规模并打包目标 EntityResource（默认启用 out/_shared；加 --no-shared 可关闭）
+chiralpacker crawl --root 31126:29519 --game-dir "<DS2目录>"
+chiralpacker pack --root 31126:29519 --name dollman --game-dir "<DS2目录>"
+```
+
+### Blender 自动建工程与批量渲染动画总览视频
+> 需本机已安装 Blender（含 `io_scene_cast` 与 `Blender Source Tools` 插件）及 `ffmpeg`。
+
+```powershell
+# 全自动：导入 .cast -> 搭 PBR 材质与摄像机保存 .blend -> 逐条渲染 .smd -> FFmpeg 左上角打动画名并合并 .mp4
+python integrations\blender\render_bundle.py --bundle out\bb_pod
+
+# 仅生成做好材质和摄像机的 .blend（方便先在 Blender 里微调机位）
+python integrations\blender\render_bundle.py --bundle out\bb_pod --build-only
+
+# 复用手动调好机位的 .blend 直接渲染并合并（支持 --skip-existing 断点续渲 / --max-clips 限量预览）
+python integrations\blender\render_bundle.py --bundle out\bb_pod --blend out\bb_pod\blender\bb_pod.blend --skip-existing
 ```
 
 ### 输入已知音频文件名反查所属实体
@@ -113,7 +139,10 @@ out/
    │  └─ *.png                     # 按 PackingInfo 拆通道后的语义贴图 & Z 重建法线贴图
    ├─ materials/                   # materials.json（ShadingGroup -> Shader / 贴图槽位映射）
    ├─ fx/                          # 特效专用贴图、RenderEffect、粒子配置与曲线 JSON
-   ├─ animations/                  # .smd 骨骼动画 + animation_events.json（完整事件时间轴与载荷）
+   ├─ animations/
+   │  ├─ clips/                    # .smd 骨骼动画（正向组件 + 骨架反查合并去重）
+   │  └─ animation_map.json        # 完整动画索引、帧率时长与事件时间轴载荷
+   ├─ blender/                     # 可选：render_bundle.py 生成的 .blend、单条渲染与总览 .mp4
    ├─ audio/
    │  ├─ wem/                      # 从 BNK / 流文件中提取的去重 .wem
    │  ├─ txtp/                     # 剥离手柄振动轨后的便携相对路径 .txtp
@@ -152,6 +181,9 @@ out/
 | `CHIRALPACKER_GAME_DIR` | 默认《死亡搁浅 2》游戏根目录（等效于 `--game-dir`） |
 | `CHIRALPACKER_TOOLS_DIR` | 外部工具目录（存放 `wwiser.pyz`、`vgmstream-cli`、`EdgeAnim` 工具） |
 | `CHIRALPACKER_SOUND_MAP` | `Odradek-wwise-namer` 生成的 `sound_wem_mapping*.json` 路径（供 `find-audio` 使用） |
+| `CHIRALPACKER_CACHE_DIR` | L2 持久化贴图索引缓存目录（默认为工作目录下的 `.cache/`） |
+| `BLENDER_PATH` | `integrations/blender/render_bundle.py` 使用的 `blender.exe` 路径（默认自动探测） |
+| `FFMPEG_PATH` | `integrations/blender/concat_preview.py` 使用的 `ffmpeg.exe` 路径（默认自动探测） |
 
 ---
 
