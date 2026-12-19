@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using ChiralPacker.Core.Config;
 using ChiralPacker.Core.Crawling;
 using ChiralPacker.Core.Formats.Dds;
@@ -75,7 +78,9 @@ public sealed record TextureMaterialExportResult(
     int UnpackedChannelPngs,
     int SharedReusedCount,
     int ExcludedCommonPaintCount,
-    int FailedTextures);
+    int FailedTextures,
+    int DeduplicatedDds = 0,
+    int DeduplicatedPngs = 0);
 
 /// <summary>
 /// Exports lossless full-resolution packed DDS textures (textures/packed_dds/),
@@ -156,11 +161,16 @@ public static class TextureMaterialExporter
         var decodedRgbaCache = new Dictionary<ObjectId, (int Width, int Height, byte[] Rgba)>();
         var texturesById = new Dictionary<string, ExportedTextureRecord>();
         var usedPngNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Content-hash dedup maps scoped by target directory (key: "<dir>|<sha256>" -> absolute path)
+        var ddsPathByHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pngPathByHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         var ddsCount = 0;
         var pngCount = 0;
         var unpackedCount = 0;
         var sharedReused = 0;
+        var dedupDdsCount = 0;
+        var dedupPngCount = 0;
         var excludedPaintCount = 0;
         var failCount = 0;
 
@@ -216,16 +226,30 @@ public static class TextureMaterialExporter
                                resolved.Name.Contains("normal", StringComparison.OrdinalIgnoreCase) ||
                                resolved.Name.Contains("_nrm", StringComparison.OrdinalIgnoreCase);
 
+                var ddsHashKey = $"{targetDdsDir}|{ComputeResolvedTextureHash(resolved)}";
                 bool ddsOk;
-                if (useShared && File.Exists(ddsAbs) && new FileInfo(ddsAbs).Length > 128)
+                bool ddsDeduplicated = false;
+                if (ddsPathByHash.TryGetValue(ddsHashKey, out var existingDdsAbs))
+                {
+                    ddsAbs = existingDdsAbs;
+                    ddsOk = true;
+                    ddsDeduplicated = true;
+                    dedupDdsCount++;
+                }
+                else if (useShared && File.Exists(ddsAbs) && new FileInfo(ddsAbs).Length > 128)
                 {
                     ddsOk = true;
                     sharedReused++;
+                    ddsPathByHash[ddsHashKey] = ddsAbs;
                 }
                 else
                 {
                     ddsOk = DdsWriter.Write(resolved, ddsAbs);
-                    if (ddsOk) ddsCount++;
+                    if (ddsOk)
+                    {
+                        ddsCount++;
+                        ddsPathByHash[ddsHashKey] = ddsAbs;
+                    }
                 }
                 string? ddsRel = ddsOk ? Path.GetRelativePath(outputRoot, ddsAbs).Replace('\\', '/') : null;
 
@@ -235,14 +259,31 @@ public static class TextureMaterialExporter
                 string? pngRel = null;
                 if (exportPng && isStandalone && resolved.TextureType is "2D" or "_2D")
                 {
-                    var targetPngDir = isFxStandalone ? fxTexturesDir : shaderAuxDir;
-                    Directory.CreateDirectory(targetPngDir);
-                    var prefix = isFxStandalone ? "fx" : "shader";
-                    var pngName = MakeUniqueName(SanitizeName($"{prefix}_{oid.GroupId}_{oid.ObjectIndex}"), usedPngNames);
-                    var pngAbs = Path.Combine(targetPngDir, pngName + ".png");
-                    if (PngTextureWriter.WriteTopMipPng(resolved, pngAbs, isNormal, flipNormalY))
+                    var decoded = PngTextureWriter.DecodeTopMipToRgba(resolved);
+                    if (decoded is not null)
                     {
-                        pngCount++;
+                        var (w, h, rgba) = decoded.Value;
+                        if (isNormal || resolved.PixelFormat is "BC5U" or "BC5S")
+                            PngTextureWriter.ReconstructNormalZInPlace(rgba, flipNormalY);
+
+                        var targetPngDir = isFxStandalone ? fxTexturesDir : shaderAuxDir;
+                        Directory.CreateDirectory(targetPngDir);
+                        var pngHashKey = $"{targetPngDir}|{ComputeRgbaHash(w, h, rgba)}";
+                        string pngAbs;
+                        if (pngPathByHash.TryGetValue(pngHashKey, out var existingPngAbs))
+                        {
+                            pngAbs = existingPngAbs;
+                            dedupPngCount++;
+                        }
+                        else
+                        {
+                            var prefix = isFxStandalone ? "fx" : "shader";
+                            var pngName = MakeUniqueName(SanitizeName($"{prefix}_{oid.GroupId}_{oid.ObjectIndex}"), usedPngNames);
+                            pngAbs = Path.Combine(targetPngDir, pngName + ".png");
+                            PngTextureWriter.WritePngRgba32(pngAbs, w, h, rgba);
+                            pngPathByHash[pngHashKey] = pngAbs;
+                            pngCount++;
+                        }
                         pngRel = Path.GetRelativePath(outputRoot, pngAbs).Replace('\\', '/');
                     }
                 }
@@ -261,7 +302,7 @@ public static class TextureMaterialExporter
                     NormalZMode: isNormal ? (flipNormalY ? "reconstruct_flip_y" : "reconstruct") : null,
                     DdsPath: ddsRel,
                     PngPath: pngRel,
-                    Status: useShared && ddsOk ? "shared_reused" : (ddsOk ? "exported" : "failed"),
+                    Status: ddsDeduplicated ? "deduplicated" : (useShared && ddsOk ? "shared_reused" : (ddsOk ? "exported" : "failed")),
                     Error: ddsOk ? null : "DDS write returned false");
             }
             catch (Exception ex)
@@ -327,16 +368,16 @@ public static class TextureMaterialExporter
 
                     var rawName = ExtractArtistBaseName(artistPath) ?? $"{sharedPrefix}_{semType}";
                     var cleanName = SanitizeName(rawName);
-                    var pngAbs = useShared
-                        ? Path.Combine(targetPngDir, cleanName + ".png")
-                        : Path.Combine(targetPngDir, MakeUniqueName(cleanName, usedPngNames) + ".png");
+                    var sharedPngAbs = Path.Combine(targetPngDir, cleanName + ".png");
 
                     byte[]? constRgba = null;
                     Dictionary<string, string> packingDesc;
+                    string pngAbs;
 
-                    if (useShared && File.Exists(pngAbs) && new FileInfo(pngAbs).Length > 64)
+                    if (useShared && File.Exists(sharedPngAbs) && new FileInfo(sharedPngAbs).Length > 64)
                     {
                         // 0ms cache hit in _shared! Skip BC7 decode & PNG write completely.
+                        pngAbs = sharedPngAbs;
                         sharedReused++;
                         packingDesc = DescribePacking(matchSlots);
                     }
@@ -352,9 +393,24 @@ public static class TextureMaterialExporter
 
                         var unpackedRgba = UnpackSemanticChannels(decoded.Rgba, decoded.Width, decoded.Height, matchSlots, semType, flipNormalY, out packingDesc);
                         constRgba = TryDetectConstantRgba(unpackedRgba);
-                        PngTextureWriter.WritePngRgba32(pngAbs, decoded.Width, decoded.Height, unpackedRgba);
-                        pngCount++;
-                        unpackedCount++;
+
+                        var pngHashKey = $"{targetPngDir}|{ComputeRgbaHash(decoded.Width, decoded.Height, unpackedRgba)}";
+                        if (pngPathByHash.TryGetValue(pngHashKey, out var existingPngAbs))
+                        {
+                            // Pixel-identical image already written in this target directory; reuse path without creating _2.png.
+                            pngAbs = existingPngAbs;
+                            dedupPngCount++;
+                        }
+                        else
+                        {
+                            pngAbs = useShared
+                                ? sharedPngAbs
+                                : Path.Combine(targetPngDir, MakeUniqueName(cleanName, usedPngNames) + ".png");
+                            PngTextureWriter.WritePngRgba32(pngAbs, decoded.Width, decoded.Height, unpackedRgba);
+                            pngPathByHash[pngHashKey] = pngAbs;
+                            pngCount++;
+                            unpackedCount++;
+                        }
                     }
 
                     var pngRel = Path.GetRelativePath(outputRoot, pngAbs).Replace('\\', '/');
@@ -455,6 +511,8 @@ public static class TextureMaterialExporter
             common_paint_excluded = options.ExcludeCommonPaint,
             packed_dds_count = ddsCount,
             unpacked_png_count = unpackedCount,
+            deduplicated_dds_count = dedupDdsCount,
+            deduplicated_png_count = dedupPngCount,
             shared_reused_count = sharedReused,
             excluded_common_paint_count = excludedPaintCount,
             material_count = materialsBySg.Count,
@@ -463,9 +521,9 @@ public static class TextureMaterialExporter
             materials = materialsBySg.Values.OrderBy(m => m.ShadingGroupId).ToList()
         });
 
-        log?.Invoke($"Textures exported: {ddsCount} packed DDS, {unpackedCount} unpacked PNGs (+{pngCount - unpackedCount} standalone), {sharedReused} shared-reused, {excludedPaintCount} common-paint excluded, {failCount} failed; Materials: {materialsBySg.Count}");
+        log?.Invoke($"Textures exported: {ddsCount} packed DDS ({dedupDdsCount} dedup), {unpackedCount} unpacked PNGs (+{pngCount - unpackedCount} standalone, {dedupPngCount} dedup), {sharedReused} shared-reused, {excludedPaintCount} common-paint excluded, {failCount} failed; Materials: {materialsBySg.Count}");
 
-        return new TextureMaterialExportResult(texturesById, materialsBySg, ddsCount, pngCount, unpackedCount, sharedReused, excludedPaintCount, failCount);
+        return new TextureMaterialExportResult(texturesById, materialsBySg, ddsCount, pngCount, unpackedCount, sharedReused, excludedPaintCount, failCount, dedupDdsCount, dedupPngCount);
     }
 
     private static bool IsCommonPaintTextureSet(List<TypedObject> descs) =>
@@ -714,6 +772,33 @@ public static class TextureMaterialExporter
             for (var i = 0; i < list.Count; i++)
                 CollectRefs(list[i], $"{path}[{i}]", output);
         }
+    }
+
+    private static string ComputeResolvedTextureHash(ResolvedTexture tex)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var meta = Encoding.UTF8.GetBytes($"{tex.PixelFormat}|{tex.TextureType}|{tex.Width}x{tex.Height}|{tex.NumMips}|{tex.Surfaces.Count}");
+        hasher.AppendData(meta);
+        Span<byte> dims = stackalloc byte[8];
+        foreach (var s in tex.Surfaces)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(dims[..4], s.Width);
+            BinaryPrimitives.WriteInt32LittleEndian(dims[4..], s.Height);
+            hasher.AppendData(dims);
+            hasher.AppendData(s.Data);
+        }
+        return Convert.ToHexString(hasher.GetHashAndReset());
+    }
+
+    private static string ComputeRgbaHash(int width, int height, byte[] rgba)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> dims = stackalloc byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(dims[..4], width);
+        BinaryPrimitives.WriteInt32LittleEndian(dims[4..], height);
+        hasher.AppendData(dims);
+        hasher.AppendData(rgba);
+        return Convert.ToHexString(hasher.GetHashAndReset());
     }
 
     private static string SanitizeName(string name)

@@ -860,7 +860,7 @@ internal static class Program
             {
                 model,
                 entity_logic = new { logicRes.ComponentJsonsExported, logicRes.SemanticPropertiesExtracted, logicRes.MaterialReverseRefsFound },
-                textures = new { texMat.DdsExported, texMat.PngExported, texMat.UnpackedChannelPngs, texMat.FailedTextures, materials = texMat.MaterialsByShadingGroupId.Count },
+                textures = new { texMat.DdsExported, texMat.PngExported, texMat.UnpackedChannelPngs, texMat.DeduplicatedDds, texMat.DeduplicatedPngs, texMat.FailedTextures, materials = texMat.MaterialsByShadingGroupId.Count },
                 fx = fxRes,
                 animations = animRes,
                 audio = audioRes,
