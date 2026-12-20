@@ -36,7 +36,9 @@ public static class TraversalPolicy
         "Dialogue",
         "Subtitle",
         "Trophy",
-        "Telemetry"
+        "Telemetry",
+        "Spawnpoint",
+        "SpawnSetup"
     ];
 
     public static AssetCategory Categorize(string typeName)
