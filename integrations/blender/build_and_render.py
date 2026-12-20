@@ -610,6 +610,22 @@ def apply_camera_orbit_for_clip(
     return dps
 
 
+def sync_viewport_hidden_to_render() -> int:
+    """Mirror viewport-hidden objects/collections (Eye icon / H key) to hide_render for WYSIWYG rendering."""
+    synced = 0
+    for col in bpy.data.collections:
+        if col.hide_viewport and not col.hide_render:
+            col.hide_render = True
+            synced += 1
+    for obj in bpy.data.objects:
+        if (obj.hide_viewport or obj.hide_get()) and not obj.hide_render:
+            obj.hide_render = True
+            synced += 1
+    if synced > 0:
+        print(f"[INFO] Synced {synced} viewport-hidden object(s)/collection(s) to hide_render=True.")
+    return synced
+
+
 def configure_render_settings(res_w: int, res_h: int, fps: int, samples: int, no_shadows: bool = False) -> None:
     scene = bpy.context.scene
     # Pick best available EEVEE identifier (Blender 5.x uses BLENDER_EEVEE; 4.2-4.5 uses BLENDER_EEVEE_NEXT)
@@ -733,6 +749,7 @@ def main() -> None:
         bpy.ops.wm.save_mainfile(filepath=str(blend_path))
         print(f"[Step 4] Saved Blender project -> {blend_path}")
     else:
+        sync_viewport_hidden_to_render()
         configure_render_settings(res_w, res_h, args.fps, args.samples, no_shadows=args.no_shadows)
         print(f"[INFO] Reusing opened scene: {bpy.data.filepath or '(unsaved)'}")
 
