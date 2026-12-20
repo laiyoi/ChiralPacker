@@ -491,6 +491,26 @@ public static class TextureMaterialExporter
             }
 
             var matName = sgObj.Get<string>("Name") ?? $"Material_{sgId.GroupId}_{sgId.ObjectIndex}";
+            // Fallback: if no TextureSet provided Color/Normal, promote standalone sRGB/Normal TextureBindings.
+            if (!pbrSlots.ContainsKey("Color"))
+            {
+                var srgbFallback = slots.FirstOrDefault(s =>
+                    !string.IsNullOrEmpty(s.PngPath) &&
+                    !s.IsNormalMap &&
+                    s.ColorSpace.Equals("sRGB", StringComparison.OrdinalIgnoreCase) &&
+                    !s.PngPath.Contains("placeholder", StringComparison.OrdinalIgnoreCase));
+                if (srgbFallback?.PngPath is not null)
+                    pbrSlots["Color"] = srgbFallback.PngPath;
+            }
+            if (!pbrSlots.ContainsKey("Normal"))
+            {
+                var nrmFallback = slots.FirstOrDefault(s =>
+                    !string.IsNullOrEmpty(s.PngPath) &&
+                    s.IsNormalMap &&
+                    !s.PngPath.Contains("placeholder", StringComparison.OrdinalIgnoreCase));
+                if (nrmFallback?.PngPath is not null)
+                    pbrSlots["Normal"] = nrmFallback.PngPath;
+            }
             materialsBySg[sgIdStr] = new ExportedMaterialRecord(
                 ShadingGroupId: sgIdStr,
                 MaterialResourceId: matResId,

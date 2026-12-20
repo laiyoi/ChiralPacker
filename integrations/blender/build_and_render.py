@@ -199,8 +199,18 @@ def setup_materials_from_json(bundle_dir: Path) -> int:
         if rec is None:
             continue
 
-        pbr = rec.get("pbr_slots") or {}
+        pbr = dict(rec.get("pbr_slots") or {})
         const_slots = rec.get("constant_slots") or {}
+        # Fallback for Decima materials whose primary Color/Normal is bound directly as a standalone
+        # Texture on RenderEffectResource.TextureBindings instead of inside a TextureSet.
+        for slot in rec.get("texture_slots") or []:
+            sp = slot.get("png_path")
+            if not sp or is_placeholder_texture_path(sp):
+                continue
+            if "Color" not in pbr and str(slot.get("color_space", "")).lower() == "srgb" and not slot.get("is_normal_map"):
+                pbr["Color"] = sp
+            elif "Normal" not in pbr and slot.get("is_normal_map"):
+                pbr["Normal"] = sp
         if not pbr and not const_slots:
             continue
 
