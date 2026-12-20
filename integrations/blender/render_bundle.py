@@ -14,6 +14,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -51,7 +52,10 @@ def main() -> int:
     p.add_argument("--concat-only", action="store_true", help="Skip Blender; only run FFmpeg label + concat on existing render_manifest.json.")
     p.add_argument("--res", default="1280x720", help="Render resolution WxH (default: 1280x720).")
     p.add_argument("--fps", type=int, default=30, help="Render FPS (default: 30).")
-    p.add_argument("--samples", type=int, default=16, help="EEVEE samples (default: 16).")
+    p.add_argument("--samples", type=int, default=4, help="EEVEE samples (default: 4).")
+    p.add_argument("--frame-step", type=int, default=0, help="Frame step (0 = auto: 2 for >=50fps source clips at <=35fps, else 1).")
+    p.add_argument("--no-shadows", action="store_true", help="Disable EEVEE shadows for extra render speed.")
+    p.add_argument("--workers", type=int, default=3, help="Number of parallel Blender render worker processes (default: 3).")
     p.add_argument("--cam-azimuth", type=float, default=32.0, help="Camera azimuth degrees (default: 32).")
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation degrees (default: 18).")
     p.add_argument("--cam-distance-scale", type=float, default=1.25, help="Camera distance multiplier (default: 1.25).")
@@ -71,18 +75,17 @@ def main() -> int:
     concat_script = script_dir / "concat_preview.py"
     bundle_dir = Path(args.bundle).resolve()
 
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else (bundle_dir / "blender")
+    blend_path = Path(args.blend).resolve() if args.blend else (out_dir / f"{bundle_dir.name}.blend")
+
     if not args.concat_only:
         blender = resolve_blender(args.blender)
-        cmd = [blender, "--background"]
-        if args.blend:
-            cmd.append(str(Path(args.blend).resolve()))
-        cmd += [
-            "--python", str(build_script),
-            "--",
+        common_args = [
             "--bundle", str(bundle_dir),
             "--res", args.res,
             "--fps", str(args.fps),
             "--samples", str(args.samples),
+            "--frame-step", str(args.frame_step),
             "--cam-azimuth", str(args.cam_azimuth),
             "--cam-elevation", str(args.cam_elevation),
             "--cam-distance-scale", str(args.cam_distance_scale),
@@ -90,28 +93,92 @@ def main() -> int:
             "--orbit-min-dps", str(args.orbit_min_dps),
             "--orbit-max-dps", str(args.orbit_max_dps),
             "--max-clips", str(args.max_clips),
+            "--out-dir", str(out_dir),
         ]
+        if args.no_shadows:
+            common_args.append("--no-shadows")
         if args.no_orbit:
-            cmd.append("--no-orbit")
-        if args.blend:
-            cmd.append("--reuse-scene")
+            common_args.append("--no-orbit")
         if args.cast:
-            cmd += ["--cast", args.cast]
-        if args.out_dir:
-            cmd += ["--out-dir", args.out_dir]
-        if args.build_only:
-            cmd.append("--build-only")
+            common_args += ["--cast", args.cast]
         if args.filter:
-            cmd += ["--filter", args.filter]
+            common_args += ["--filter", args.filter]
         if args.skip_existing:
-            cmd.append("--skip-existing")
+            common_args.append("--skip-existing")
 
-        print("=== Phase 1: Blender build & render ===")
-        print("CMD:", " ".join(cmd))
-        res = subprocess.run(cmd)
-        if res.returncode != 0:
-            print(f"[ERROR] Blender exited with code {res.returncode}", file=sys.stderr)
-            return res.returncode
+        workers = max(1, args.workers)
+        if args.build_only or workers == 1:
+            cmd = [blender, "--background"]
+            if args.blend:
+                cmd.append(str(blend_path))
+            cmd += ["--python", str(build_script), "--", *common_args]
+            if args.blend:
+                cmd.append("--reuse-scene")
+            if args.build_only:
+                cmd.append("--build-only")
+
+            print("=== Phase 1: Blender build & render ===")
+            print("CMD:", " ".join(cmd))
+            res = subprocess.run(cmd)
+            if res.returncode != 0:
+                print(f"[ERROR] Blender exited with code {res.returncode}", file=sys.stderr)
+                return res.returncode
+        else:
+            # Phase 1A: build .blend once if caller did not supply an existing one
+            if not args.blend:
+                build_cmd = [blender, "--background", "--python", str(build_script), "--", *common_args, "--build-only"]
+                print("=== Phase 1A: Building shared .blend project ===")
+                res = subprocess.run(build_cmd)
+                if res.returncode != 0:
+                    print(f"[ERROR] Blender scene build exited with code {res.returncode}", file=sys.stderr)
+                    return res.returncode
+
+            # Phase 1B: launch N parallel Blender workers on the saved .blend
+            print(f"\n=== Phase 1B: Rendering animation shards in parallel ({workers} Blender workers) ===")
+            procs: list[tuple[int, subprocess.Popen, Path]] = []
+            for idx in range(workers):
+                shard_manifest = out_dir / f"render_manifest_shard_{idx}.json"
+                w_cmd = [
+                    blender, "--background", str(blend_path),
+                    "--python", str(build_script), "--",
+                    *common_args,
+                    "--reuse-scene",
+                    "--shard-index", str(idx),
+                    "--shard-count", str(workers),
+                    "--manifest-out", str(shard_manifest),
+                ]
+                procs.append((idx, subprocess.Popen(w_cmd), shard_manifest))
+
+            exit_codes = [p.wait() for _, p, _ in procs]
+            if any(c != 0 for c in exit_codes):
+                print(f"[ERROR] One or more Blender render workers failed: {exit_codes}", file=sys.stderr)
+                return 1
+
+            # Merge shard manifests sorted by original clip index
+            all_clips = []
+            for _, _, sm in procs:
+                if sm.exists():
+                    part = json.loads(sm.read_text(encoding="utf-8"))
+                    all_clips.extend(part.get("clips", []))
+                    try:
+                        sm.unlink()
+                    except OSError:
+                        pass
+            all_clips.sort(key=lambda c: c.get("index", 0))
+            merged = {
+                "bundle_name": bundle_dir.name,
+                "bundle_dir": str(bundle_dir),
+                "blend_path": str(blend_path),
+                "fps": args.fps,
+                "resolution": args.res,
+                "total_clips": len(all_clips),
+                "rendered": sum(1 for c in all_clips if c.get("status") == "rendered"),
+                "skipped": sum(1 for c in all_clips if c.get("status") == "skipped_existing"),
+                "failed": sum(1 for c in all_clips if c.get("status") not in ("rendered", "skipped_existing")),
+                "clips": all_clips,
+            }
+            (out_dir / "render_manifest.json").write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"[MERGED] {merged['rendered']} rendered, {merged['skipped']} skipped, {merged['failed']} failed -> {out_dir / 'render_manifest.json'}")
 
     if args.build_only:
         return 0

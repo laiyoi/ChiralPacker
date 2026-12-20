@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -150,14 +151,14 @@ def main() -> int:
     print(f"[FFmpeg] Processing {len(valid_clips)} clip(s) with top-left animation labels...")
 
     prefer_nvenc = not args.cpu
-    processed: list[Path] = []
     total = len(valid_clips)
 
-    for i, clip in enumerate(valid_clips, start=1):
+    def _run_one(item: tuple[int, dict]) -> tuple[int, Path | None]:
+        i, clip = item
         src = Path(clip["video_path"])
         dst = labeled_dir / f"{i:04d}_{src.stem}.mp4"
         name = clip.get("name") or src.stem
-        fc = clip.get("frame_count", 0)
+        fc = clip.get("rendered_frames") or clip.get("frame_count", 0)
         fps = clip.get("fps", 30)
         dur = fc / max(fps, 1)
         summary = (clip.get("summary_label") or "").strip()
@@ -167,10 +168,14 @@ def main() -> int:
         label = f"{line1}\n{line2}"
 
         print(f"  [{i}/{total}] {src.name}")
-        ok, used_nvenc = encode_clip_with_label(ffmpeg, src, dst, label, fontfile, args.fontsize, prefer_nvenc)
-        if ok:
-            prefer_nvenc = used_nvenc
-            processed.append(dst)
+        ok, _ = encode_clip_with_label(ffmpeg, src, dst, label, fontfile, args.fontsize, prefer_nvenc)
+        return i, (dst if ok else None)
+
+    max_workers = min(4, max(1, total))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        results = list(pool.map(_run_one, enumerate(valid_clips, start=1)))
+
+    processed = [p for _, p in sorted(results, key=lambda x: x[0]) if p is not None]
 
     if not processed:
         print("[ERROR] No clips were encoded successfully.", file=sys.stderr)

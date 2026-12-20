@@ -41,7 +41,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--build-only", action="store_true", help="Only build and save the .blend project without rendering animations.")
     p.add_argument("--res", default="1280x720", help="Render resolution WxH (default: 1280x720).")
     p.add_argument("--fps", type=int, default=30, help="Render FPS (default: 30).")
-    p.add_argument("--samples", type=int, default=16, help="EEVEE TAA render samples (default: 16).")
+    p.add_argument("--samples", type=int, default=4, help="EEVEE TAA render samples (default: 4).")
+    p.add_argument("--frame-step", type=int, default=0, help="Frame step (0 = auto: 2 for >=50fps source clips rendered at <=35fps, else 1).")
+    p.add_argument("--no-shadows", action="store_true", help="Disable EEVEE shadows for extra render speed.")
     p.add_argument("--cam-azimuth", type=float, default=32.0, help="Camera horizontal azimuth angle in degrees (default: 32).")
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation angle in degrees (default: 18).")
     p.add_argument("--cam-distance-scale", type=float, default=1.25, help="Multiplier on auto-fitted camera distance (default: 1.25).")
@@ -52,6 +54,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-clips", type=int, default=0, help="Optional cap on number of animation clips to render (0 = all).")
     p.add_argument("--filter", default="", help="Optional case-insensitive substring filter on SMD filenames.")
     p.add_argument("--skip-existing", action="store_true", help="Skip clips whose rendered .mkv already exists.")
+    p.add_argument("--shard-index", type=int, default=0, help="Zero-based worker shard index for parallel rendering.")
+    p.add_argument("--shard-count", type=int, default=1, help="Total worker shard count for parallel rendering.")
+    p.add_argument("--manifest-out", default=None, help="Optional explicit manifest JSON path (used by multi-worker sharding).")
     return p.parse_args(argv)
 
 
@@ -605,7 +610,7 @@ def apply_camera_orbit_for_clip(
     return dps
 
 
-def configure_render_settings(res_w: int, res_h: int, fps: int, samples: int) -> None:
+def configure_render_settings(res_w: int, res_h: int, fps: int, samples: int, no_shadows: bool = False) -> None:
     scene = bpy.context.scene
     # Pick best available EEVEE identifier (Blender 5.x uses BLENDER_EEVEE; 4.2-4.5 uses BLENDER_EEVEE_NEXT)
     available_engines = {e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items}
@@ -614,8 +619,26 @@ def configure_render_settings(res_w: int, res_h: int, fps: int, samples: int) ->
     elif "BLENDER_EEVEE_NEXT" in available_engines:
         scene.render.engine = "BLENDER_EEVEE_NEXT"
 
-    if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
-        scene.eevee.taa_render_samples = samples
+    if hasattr(scene, "eevee"):
+        ee = scene.eevee
+        if hasattr(ee, "taa_render_samples"):
+            ee.taa_render_samples = samples
+        if hasattr(ee, "use_raytracing"):
+            ee.use_raytracing = False
+        if hasattr(ee, "use_volumetric_shadows"):
+            ee.use_volumetric_shadows = False
+        if hasattr(ee, "use_shadows"):
+            ee.use_shadows = not no_shadows
+        if not no_shadows:
+            if hasattr(ee, "shadow_resolution_scale"):
+                ee.shadow_resolution_scale = 0.25
+            if hasattr(ee, "shadow_ray_count"):
+                ee.shadow_ray_count = 1
+            if hasattr(ee, "shadow_step_count"):
+                ee.shadow_step_count = 2
+
+    scene.render.use_simplify = True
+    scene.render.simplify_subdivision_render = 0
 
     scene.render.resolution_x = res_w
     scene.render.resolution_y = res_h
@@ -631,8 +654,8 @@ def configure_render_settings(res_w: int, res_h: int, fps: int, samples: int) ->
         ims.file_format = "FFMPEG"
     scene.render.ffmpeg.format = "MKV"
     scene.render.ffmpeg.codec = "H264"
-    scene.render.ffmpeg.constant_rate_factor = "HIGH"
-    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
+    scene.render.ffmpeg.ffmpeg_preset = "REALTIME"
     scene.render.use_file_extension = False
     scene.render.use_overwrite = True
 
@@ -706,18 +729,18 @@ def main() -> None:
             res_w=res_w,
             res_h=res_h,
         )
-        configure_render_settings(res_w, res_h, args.fps, args.samples)
+        configure_render_settings(res_w, res_h, args.fps, args.samples, no_shadows=args.no_shadows)
         bpy.ops.wm.save_mainfile(filepath=str(blend_path))
         print(f"[Step 4] Saved Blender project -> {blend_path}")
     else:
-        configure_render_settings(res_w, res_h, args.fps, args.samples)
+        configure_render_settings(res_w, res_h, args.fps, args.samples, no_shadows=args.no_shadows)
         print(f"[INFO] Reusing opened scene: {bpy.data.filepath or '(unsaved)'}")
 
     if args.build_only:
         print("[DONE] --build-only set; exiting after saving .blend project.")
         return
 
-    # --- Render all SMD clips ---
+    # --- Render all SMD clips (optionally sharded across parallel workers) ---
     smd_dir = bundle_dir / "animations" / "clips"
     smd_files = sorted(smd_dir.glob("*.smd")) if smd_dir.exists() else []
     if args.filter:
@@ -726,8 +749,16 @@ def main() -> None:
     if args.max_clips > 0:
         smd_files = smd_files[:args.max_clips]
 
-    if not smd_files:
-        print(f"[WARN] No .smd files found in {smd_dir}; skipping animation render.")
+    indexed_smds = list(enumerate(smd_files, start=1))
+    shard_count = max(1, args.shard_count)
+    shard_index = max(0, min(args.shard_index, shard_count - 1))
+    if shard_count > 1:
+        indexed_smds = [item for i, item in enumerate(indexed_smds) if i % shard_count == shard_index]
+
+    if not indexed_smds:
+        print(f"[WARN] No .smd files assigned to shard {shard_index}/{shard_count}; exiting.")
+        manifest_path = Path(args.manifest_out).resolve() if args.manifest_out else (out_dir / "render_manifest.json")
+        manifest_path.write_text(json.dumps({"clips": []}, indent=2), encoding="utf-8")
         return
 
     if not ensure_addon(("import_scene.smd", "valvesource.import_smd", "import_smd.smd"), ("valvesource", "source_tools", "source tools", "smd"), "Blender Source Tools"):
@@ -747,14 +778,15 @@ def main() -> None:
     skip_count = 0
     fail_count = 0
 
-    temp_smd_dir = out_dir / "_tmp_smd"
+    temp_smd_dir = out_dir / f"_tmp_smd_{shard_index}"
     temp_smd_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[Step 5] Rendering {len(smd_files)} SMD animation clip(s) -> {clips_out_dir}")
-    for idx, smd_path in enumerate(smd_files, start=1):
+    shard_tag = f"[shard {shard_index + 1}/{shard_count}] " if shard_count > 1 else ""
+    print(f"[Step 5] {shard_tag}Rendering {len(indexed_smds)} SMD animation clip(s) -> {clips_out_dir}")
+    for global_idx, smd_path in indexed_smds:
         smd_bones, min_f, max_f, has_header = parse_smd_metadata(smd_path)
         if max_f < min_f:
-            print(f"  [{idx}/{len(smd_files)}] SKIP {smd_path.name} (0 keyframes)")
+            print(f"  {shard_tag}[{global_idx}/{len(smd_files)}] SKIP {smd_path.name} (0 keyframes)")
             fail_count += 1
             continue
 
@@ -765,22 +797,31 @@ def main() -> None:
         m_id = re.search(r"anim_(\d+_\d+)", smd_path.stem)
         meta = anim_meta.get(m_id.group(1), {}) if m_id else {}
         summary_label = meta.get("summary_label") or ""
+        src_rate = float(meta.get("sample_rate") or 0.0)
+        if args.frame_step > 0:
+            step = args.frame_step
+        else:
+            # Auto 2x step for 60fps source animations rendered at <=35fps: 2x faster AND preserves 1.0x playback speed
+            step = 2 if (src_rate >= 50.0 and args.fps <= 35 and frame_count >= 4) else 1
+        rendered_frames = max(1, (frame_count + step - 1) // step)
 
         entry = {
-            "index": idx,
+            "index": global_idx,
             "name": smd_path.stem,
             "smd_file": smd_path.name,
             "video_path": str(out_mkv),
             "frame_start": min_f,
             "frame_end": max_f,
+            "frame_step": step,
             "frame_count": frame_count,
+            "rendered_frames": rendered_frames,
             "fps": args.fps,
             "summary_label": summary_label,
             "status": "pending",
         }
 
         if args.skip_existing and out_mkv.exists() and out_mkv.stat().st_size > 1024:
-            print(f"  [{idx}/{len(smd_files)}] SKIP existing {out_mkv.name} ({frame_count}f)")
+            print(f"  {shard_tag}[{global_idx}/{len(smd_files)}] SKIP existing {out_mkv.name} ({frame_count}f)")
             entry["status"] = "skipped_existing"
             manifest_entries.append(entry)
             skip_count += 1
@@ -788,7 +829,7 @@ def main() -> None:
 
         arm = pick_best_armature(smd_bones, armatures)
         if arm is None:
-            print(f"  [{idx}/{len(smd_files)}] FAIL no armature for {smd_path.name}")
+            print(f"  {shard_tag}[{global_idx}/{len(smd_files)}] FAIL no armature for {smd_path.name}")
             entry["status"] = "import_failed"
             manifest_entries.append(entry)
             fail_count += 1
@@ -796,7 +837,7 @@ def main() -> None:
 
         effective_smd = smd_path if has_header else wrap_headerless_smd(smd_path, arm, temp_smd_dir)
         if not import_smd_on_armature(arm, effective_smd):
-            print(f"  [{idx}/{len(smd_files)}] FAIL import {smd_path.name}")
+            print(f"  {shard_tag}[{global_idx}/{len(smd_files)}] FAIL import {smd_path.name}")
             entry["status"] = "import_failed"
             manifest_entries.append(entry)
             fail_count += 1
@@ -805,15 +846,17 @@ def main() -> None:
         scene = bpy.context.scene
         scene.frame_start = min_f
         scene.frame_end = max_f
+        scene.frame_step = step
         scene.render.filepath = str(out_mkv)
         orbit_info = ""
         if not args.no_orbit:
-            dps = apply_camera_orbit_for_clip(min_f, max_f, args.fps, args.orbit_min_dps, args.orbit_max_dps)
+            dps = apply_camera_orbit_for_clip(min_f, max_f, args.fps * step, args.orbit_min_dps, args.orbit_max_dps)
             if dps > 0:
                 orbit_info = f", orbit={dps:.1f}deg/s"
         scene.frame_set(min_f)
 
-        print(f"  [{idx}/{len(smd_files)}] Rendering {smd_path.name} ({min_f}-{max_f}, {frame_count}f{orbit_info}) on '{arm.name}'...")
+        step_info = f", step={step}" if step > 1 else ""
+        print(f"  {shard_tag}[{global_idx}/{len(smd_files)}] Rendering {smd_path.name} ({min_f}-{max_f}, {rendered_frames}f{step_info}{orbit_info}) on '{arm.name}'...")
         try:
             bpy.ops.render.render(animation=True)
             entry["status"] = "rendered"
@@ -834,7 +877,7 @@ def main() -> None:
 
         manifest_entries.append(entry)
 
-    manifest_path = out_dir / "render_manifest.json"
+    manifest_path = Path(args.manifest_out).resolve() if args.manifest_out else (out_dir / "render_manifest.json")
     manifest_payload = {
         "bundle_name": bundle_name,
         "bundle_dir": str(bundle_dir),
@@ -848,7 +891,7 @@ def main() -> None:
         "clips": manifest_entries,
     }
     manifest_path.write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n[DONE] Rendered {ok_count}, skipped {skip_count}, failed {fail_count}. Manifest -> {manifest_path}")
+    print(f"\n[DONE] {shard_tag}Rendered {ok_count}, skipped {skip_count}, failed {fail_count}. Manifest -> {manifest_path}")
 
 
 if __name__ == "__main__":
