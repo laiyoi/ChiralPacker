@@ -32,7 +32,8 @@ public static class ModelExporter
         ObjectId? SkeletonId,
         List<ObjectId> ShadingGroupIds,
         List<ObjectId> PrimitiveIds,
-        TypedObject? StreamingDataSource);
+        TypedObject? StreamingDataSource,
+        ushort[]? JointIndexList);
 
     public static ModelExportResult Export(
         DecimaGame game,
@@ -93,14 +94,32 @@ public static class ModelExporter
                 var sgIds = ExtractRefList(obj["ShadingGroups"]);
                 var primIds = ExtractRefList(obj["Primitives"]);
                 var ds = obj["StreamingDataSource"] as TypedObject;
-                jobs.Add(new MeshJob(oid, $"{partPrefix}{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}{renderTag}", skelId, sgIds, primIds, ds));
+                ushort[]? jointIndexList = null;
+                if (obj["SkinnedMeshJointBindings"] is ObjectRef jbRef)
+                {
+                    if (!loaded.TryGetValue(jbRef.Id, out var jbObj))
+                    {
+                        try { jbObj = game.ReadObject(jbRef.Id, readSubgroups: false); } catch { }
+                    }
+                    if (jbObj is not null)
+                    {
+                        var rawList = jbObj.GetList("JointIndexList");
+                        if (rawList.Count > 0)
+                        {
+                            jointIndexList = new ushort[rawList.Count];
+                            for (var ji = 0; ji < rawList.Count; ji++)
+                                jointIndexList[ji] = (ushort)Convert.ToInt32(rawList[ji] ?? 0);
+                        }
+                    }
+                }
+                jobs.Add(new MeshJob(oid, $"{partPrefix}{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}{renderTag}", skelId, sgIds, primIds, ds, jointIndexList));
             }
             else if (node.TypeName == "StaticMeshResource" && obj["MeshDescription"] is TypedObject desc)
             {
                 var sgIds = ExtractRefList(desc["ShadingGroups"]);
                 var primIds = ExtractRefList(desc["Primitives"]);
                 var ds = desc["StreamingDataSource"] as TypedObject;
-                jobs.Add(new MeshJob(oid, $"{partPrefix}{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}{renderTag}", null, sgIds, primIds, ds));
+                jobs.Add(new MeshJob(oid, $"{partPrefix}{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}{renderTag}", null, sgIds, primIds, ds, null));
             }
         }
 
@@ -172,7 +191,7 @@ public static class ModelExporter
                         var startIndex = Convert.ToInt32(primObj["StartIndex"] ?? 0);
                         var endIndex = Convert.ToInt32(primObj["EndIndex"] ?? 0);
 
-                        PopulateVertices(vaObj, streamBytes, ref streamPos, meshNode, warnings);
+                        PopulateVertices(vaObj, streamBytes, ref streamPos, meshNode, job.JointIndexList, warnings);
                         PopulateIndices(iaObj, streamBytes, ref streamPos, startIndex, endIndex, meshNode);
 
                         if (pi < job.ShadingGroupIds.Count)
@@ -305,6 +324,7 @@ public static class ModelExporter
         byte[] streamBytes,
         ref int streamPos,
         MeshNode meshNode,
+        ushort[]? jointIndexList,
         List<string> warnings)
     {
         var count = Convert.ToInt32(vaObj["Count"] ?? 0);
@@ -387,11 +407,12 @@ public static class ModelExporter
                 meshNode.SetColorLayer(i, CastArrayProperty.Create<uint>(colorLayers[i]));
         }
 
-        if (boneStreams.Count > 0 && weightStreams.Count > 0)
+        if (boneStreams.Count > 0)
         {
             var totalBoneComps = boneStreams.Sum(x => x.Comps);
             var totalWeightComps = weightStreams.Sum(x => x.Comps);
-            var maxInf = Math.Min(totalBoneComps, totalWeightComps);
+            var hasExplicitWeights = weightStreams.Count > 0 && totalWeightComps > 0;
+            var maxInf = hasExplicitWeights ? Math.Min(totalBoneComps, totalWeightComps) : totalBoneComps;
             if (maxInf > 0)
             {
                 var mergedBones = new ushort[count * maxInf];
@@ -403,13 +424,28 @@ public static class ModelExporter
                     foreach (var (data, c) in boneStreams)
                     {
                         for (var k = 0; k < c && written < maxInf; k++)
-                            mergedBones[dstB + written++] = data[v * c + k];
+                        {
+                            var localIdx = data[v * c + k];
+                            var mapped = (jointIndexList is not null && localIdx < jointIndexList.Length)
+                                ? jointIndexList[localIdx]
+                                : localIdx;
+                            mergedBones[dstB + written++] = mapped;
+                        }
                     }
-                    written = 0;
-                    foreach (var (data, c) in weightStreams)
+
+                    if (hasExplicitWeights)
                     {
-                        for (var k = 0; k < c && written < maxInf; k++)
-                            mergedWeights[dstB + written++] = data[v * c + k];
+                        written = 0;
+                        foreach (var (data, c) in weightStreams)
+                        {
+                            for (var k = 0; k < c && written < maxInf; k++)
+                                mergedWeights[dstB + written++] = data[v * c + k];
+                        }
+                    }
+                    else
+                    {
+                        // Implicit 1-bone rigid skinning (e.g. BlendIndices with SlotsUsed=1 and no BlendWeights stream)
+                        mergedWeights[dstB] = 1.0f;
                     }
                 }
                 meshNode.MaximumWeightInfluence = maxInf;
