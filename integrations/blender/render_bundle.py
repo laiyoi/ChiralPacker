@@ -58,7 +58,7 @@ def main() -> int:
     p.add_argument("--workers", type=int, default=3, help="Number of parallel Blender render worker processes (default: 3).")
     p.add_argument("--cam-azimuth", type=float, default=32.0, help="Camera azimuth degrees (default: 32).")
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation degrees (default: 18).")
-    p.add_argument("--cam-distance-scale", type=float, default=1.25, help="Camera distance multiplier (default: 1.25).")
+    p.add_argument("--cam-distance-scale", type=float, default=1.0, help="Camera distance multiplier (default: 1.0, targets ~70%% frame fill).")
     p.add_argument("--lens", type=float, default=50.0, help="Camera lens mm (default: 50).")
     p.add_argument("--no-orbit", action="store_true", help="Disable camera Z-axis orbit during animation renders.")
     p.add_argument("--orbit-min-dps", type=float, default=18.0, help="Minimum camera Z-orbit speed in deg/sec (default: 18).")

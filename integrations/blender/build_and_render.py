@@ -46,7 +46,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-shadows", action="store_true", help="Disable EEVEE shadows for extra render speed.")
     p.add_argument("--cam-azimuth", type=float, default=32.0, help="Camera horizontal azimuth angle in degrees (default: 32).")
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation angle in degrees (default: 18).")
-    p.add_argument("--cam-distance-scale", type=float, default=1.25, help="Multiplier on auto-fitted camera distance (default: 1.25).")
+    p.add_argument("--cam-distance-scale", type=float, default=1.0, help="Multiplier on auto-fitted camera distance (default: 1.0, targets ~70%% frame fill).")
     p.add_argument("--lens", type=float, default=50.0, help="Camera focal length in mm (default: 50).")
     p.add_argument("--no-orbit", action="store_true", help="Disable camera Z-axis turntable orbit during animation renders.")
     p.add_argument("--orbit-min-dps", type=float, default=18.0, help="Minimum camera Z-orbit speed in deg/sec (default: 18).")
@@ -297,25 +297,50 @@ def setup_materials_from_json(bundle_dir: Path) -> int:
 # Auto bounding-box camera & studio lighting
 # ============================================================
 
-def compute_mesh_bounds() -> tuple[Vector, Vector, Vector, float]:
+def compute_mesh_bounds() -> tuple[Vector, Vector, Vector, float, list[Vector]]:
     bpy.context.view_layer.update()
-    pts: list[Vector] = []
+    sampled_verts: list[Vector] = []
     for obj in bpy.data.objects:
-        if obj.type != "MESH" or obj.hide_render:
+        if obj.type != "MESH" or obj.hide_render or obj.hide_viewport or obj.hide_get():
             continue
-        if len(obj.data.vertices) == 0:
+        verts = obj.data.vertices
+        n = len(verts)
+        if n == 0:
             continue
-        for corner in obj.bound_box:
-            pts.append(obj.matrix_world @ Vector(corner))
+        # Sample proportionally (up to 4000 verts per mesh) so tiny-vertex giant helper/fx planes
+        # cannot hijack the bounding box of dense main geometry.
+        step = max(1, n // 4000)
+        mw = obj.matrix_world
+        for i in range(0, n, step):
+            sampled_verts.append(mw @ verts[i].co)
 
-    if not pts:
-        return Vector((-1, -1, 0)), Vector((1, 1, 2)), Vector((0, 0, 1)), 1.5
+    if not sampled_verts:
+        fallback = [Vector((-1, -1, 0)), Vector((1, 1, 2))]
+        return Vector((-1, -1, 0)), Vector((1, 1, 2)), Vector((0, 0, 1)), 1.5, fallback
 
-    min_v = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
-    max_v = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+    xs = sorted(p.x for p in sampled_verts)
+    ys = sorted(p.y for p in sampled_verts)
+    zs = sorted(p.z for p in sampled_verts)
+
+    if len(sampled_verts) >= 200:
+        lo = int(len(sampled_verts) * 0.01)
+        hi = min(len(sampled_verts) - 1, int(len(sampled_verts) * 0.99))
+    else:
+        lo, hi = 0, len(sampled_verts) - 1
+
+    min_v = Vector((xs[lo], ys[lo], zs[lo]))
+    max_v = Vector((xs[hi], ys[hi], zs[hi]))
     center = (min_v + max_v) * 0.5
     radius = max((max_v - min_v).length * 0.5, 0.05)
-    return min_v, max_v, center, radius
+
+    # Filter sampled points to the robust box for accurate projected framing
+    robust_pts = [
+        Vector((x, y, z))
+        for x in (min_v.x, max_v.x)
+        for y in (min_v.y, max_v.y)
+        for z in (min_v.z, max_v.z)
+    ]
+    return min_v, max_v, center, radius, robust_pts
 
 
 def setup_world_lights_and_camera(
@@ -327,7 +352,7 @@ def setup_world_lights_and_camera(
     res_h: int,
 ) -> bpy.types.Object:
     scene = bpy.context.scene
-    min_v, max_v, center, radius = compute_mesh_bounds()
+    min_v, max_v, center, radius, bound_pts = compute_mesh_bounds()
     size = max_v - min_v
     print(f"[Step 3] Scene bounds: center=({center.x:.3f}, {center.y:.3f}, {center.z:.3f}), size=({size.x:.3f}, {size.y:.3f}, {size.z:.3f}), radius={radius:.3f}")
 
@@ -379,15 +404,13 @@ def setup_world_lights_and_camera(
     orbit_rig.parent = target
     orbit_rig.matrix_parent_inverse = target.matrix_world.inverted()
 
-    # --- Auto-fitted Camera ---
+    # --- Auto-fitted Camera (projected bounding-box framing targeting ~70% viewport fill) ---
     cam_data = bpy.data.cameras.new("PreviewCamera")
     cam_data.lens = lens_mm
     cam_data.sensor_width = 36.0
     fov_h = 2.0 * math.atan(cam_data.sensor_width / (2.0 * cam_data.lens))
     aspect = res_w / max(res_h, 1)
     fov_v = 2.0 * math.atan(math.tan(fov_h * 0.5) / aspect)
-    min_fov = min(fov_h, fov_v)
-    dist = (radius / max(math.sin(min_fov * 0.5), 0.1)) * distance_scale
 
     az = math.radians(azimuth_deg)
     el = math.radians(elevation_deg)
@@ -397,6 +420,22 @@ def setup_world_lights_and_camera(
         -math.cos(el) * math.cos(az),
         math.sin(el),
     )).normalized()
+    world_up = Vector((0.0, 0.0, 1.0))
+    cam_right = world_up.cross(cam_dir)
+    if cam_right.length < 1e-5:
+        cam_right = Vector((1.0, 0.0, 0.0))
+    else:
+        cam_right.normalize()
+    cam_up = cam_dir.cross(cam_right).normalized()
+
+    # Project all visible mesh bounding points onto camera basis (right, up, forward)
+    half_w = max(abs((p - center).dot(cam_right)) for p in bound_pts)
+    half_h = max(abs((p - center).dot(cam_up)) for p in bound_pts)
+    half_d = max(abs((p - center).dot(cam_dir)) for p in bound_pts)
+    target_fill = 0.70  # Target 70% of viewport width/height (always comfortably > 50%)
+    dist_h = (half_h / max(target_fill * math.tan(fov_v * 0.5), 1e-4)) + half_d
+    dist_w = (half_w / max(target_fill * math.tan(fov_h * 0.5), 1e-4)) + half_d
+    dist = max(dist_h, dist_w, radius * 0.5) * distance_scale
 
     cam_obj = bpy.data.objects.new("PreviewCamera", cam_data)
     cam_obj.location = center + cam_dir * dist
