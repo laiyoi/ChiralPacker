@@ -491,16 +491,32 @@ public static class TextureMaterialExporter
             }
 
             var matName = sgObj.Get<string>("Name") ?? $"Material_{sgId.GroupId}_{sgId.ObjectIndex}";
-            // Fallback: if no TextureSet provided Color/Normal, promote standalone sRGB/Normal TextureBindings.
-            if (!pbrSlots.ContainsKey("Color"))
+            // Fallback / upgrade: if Color is missing or only a tiny <=16px constant dummy texture,
+            // promote the highest-resolution standalone sRGB TextureBinding.
+            var curColorPath = pbrSlots.GetValueOrDefault("Color");
+            var curColorDim = 0;
+            if (!string.IsNullOrEmpty(curColorPath))
             {
-                var srgbFallback = slots.FirstOrDefault(s =>
-                    !string.IsNullOrEmpty(s.PngPath) &&
-                    !s.IsNormalMap &&
-                    s.ColorSpace.Equals("sRGB", StringComparison.OrdinalIgnoreCase) &&
-                    !s.PngPath.Contains("placeholder", StringComparison.OrdinalIgnoreCase));
-                if (srgbFallback?.PngPath is not null)
-                    pbrSlots["Color"] = srgbFallback.PngPath;
+                var curSlot = slots.FirstOrDefault(s => string.Equals(s.PngPath, curColorPath, StringComparison.OrdinalIgnoreCase));
+                if (curSlot is not null && texturesById.TryGetValue(curSlot.TextureObjectId, out var curTex))
+                    curColorDim = Math.Max(curTex.Width, curTex.Height);
+            }
+            var needBetterColor = string.IsNullOrEmpty(curColorPath) || constSlots.ContainsKey("Color") || (curColorDim > 0 && curColorDim <= 16);
+            if (needBetterColor)
+            {
+                var bestSrgb = slots
+                    .Where(s =>
+                        !string.IsNullOrEmpty(s.PngPath) &&
+                        !s.IsNormalMap &&
+                        s.ColorSpace.Equals("sRGB", StringComparison.OrdinalIgnoreCase) &&
+                        !s.PngPath.Contains("placeholder", StringComparison.OrdinalIgnoreCase) &&
+                        !Path.GetFileName(s.PngPath).StartsWith("cm_", StringComparison.OrdinalIgnoreCase))
+                    .Select(s => (Slot: s, Dim: texturesById.TryGetValue(s.TextureObjectId, out var t) ? Math.Max(t.Width, t.Height) : 0))
+                    .Where(x => x.Dim > 16)
+                    .OrderByDescending(x => x.Dim)
+                    .FirstOrDefault();
+                if (bestSrgb.Slot?.PngPath is not null)
+                    pbrSlots["Color"] = bestSrgb.Slot.PngPath;
             }
             if (!pbrSlots.ContainsKey("Normal"))
             {

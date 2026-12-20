@@ -182,6 +182,23 @@ def setup_materials_from_json(bundle_dir: Path) -> int:
 
     data = json.loads(mat_json.read_text(encoding="utf-8"))
     mat_records = data.get("materials", [])
+    packed_size_by_id: dict[str, int] = {}
+    packed_size_by_png: dict[str, int] = {}
+    for pt in data.get("packed_textures", []):
+        w = int(pt.get("width") or 0)
+        h = int(pt.get("height") or 0)
+        dim = max(w, h)
+        if pt.get("object_id"):
+            packed_size_by_id[pt["object_id"]] = dim
+        if pt.get("png_path"):
+            packed_size_by_png[pt["png_path"]] = dim
+    for ut in data.get("unpacked_textures", []):
+        w = int(ut.get("width") or 0)
+        h = int(ut.get("height") or 0)
+        dim = max(w, h)
+        if ut.get("png_path"):
+            packed_size_by_png[ut["png_path"]] = max(packed_size_by_png.get(ut["png_path"], 0), dim)
+
     by_exact: dict[str, dict[str, Any]] = {}
     by_norm: dict[str, dict[str, Any]] = {}
     for rec in mat_records:
@@ -201,16 +218,27 @@ def setup_materials_from_json(bundle_dir: Path) -> int:
 
         pbr = dict(rec.get("pbr_slots") or {})
         const_slots = rec.get("constant_slots") or {}
-        # Fallback for Decima materials whose primary Color/Normal is bound directly as a standalone
-        # Texture on RenderEffectResource.TextureBindings instead of inside a TextureSet.
+        # Fallback / upgrade: if Color is missing or only a tiny <=16px constant dummy texture
+        # (e.g. 4x4 white ts_*_Color.png), prefer the highest-res non-placeholder sRGB TextureBinding.
+        cur_color = pbr.get("Color")
+        cur_color_dim = packed_size_by_png.get(cur_color, 0) if cur_color else 0
+        need_better_color = (not cur_color) or is_placeholder_texture_path(cur_color) or (0 < cur_color_dim <= 16) or ("Color" in const_slots)
+        best_srgb_path = None
+        best_srgb_dim = cur_color_dim if not need_better_color else 16
         for slot in rec.get("texture_slots") or []:
             sp = slot.get("png_path")
             if not sp or is_placeholder_texture_path(sp):
                 continue
-            if "Color" not in pbr and str(slot.get("color_space", "")).lower() == "srgb" and not slot.get("is_normal_map"):
-                pbr["Color"] = sp
+            name_low = Path(sp).name.lower()
+            sdim = packed_size_by_id.get(slot.get("texture_object_id") or "", packed_size_by_png.get(sp, 0))
+            if need_better_color and str(slot.get("color_space", "")).lower() == "srgb" and not slot.get("is_normal_map"):
+                if not name_low.startswith("cm_") and sdim > best_srgb_dim:
+                    best_srgb_dim = sdim
+                    best_srgb_path = sp
             elif "Normal" not in pbr and slot.get("is_normal_map"):
                 pbr["Normal"] = sp
+        if best_srgb_path:
+            pbr["Color"] = best_srgb_path
         if not pbr and not const_slots:
             continue
 
