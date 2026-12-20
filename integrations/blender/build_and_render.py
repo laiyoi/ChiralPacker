@@ -896,9 +896,13 @@ def main() -> None:
         src_rate = float(meta.get("sample_rate") or 0.0)
         if args.frame_step > 0:
             step = args.frame_step
+        elif src_rate > 0 and args.fps > 0:
+            # General ratio-based auto step (e.g. 59.94->30 => 2, 120->30 => 4, 30->30 => 1)
+            step = max(1, int(round(src_rate / args.fps)))
+            if frame_count < step * 2:
+                step = 1
         else:
-            # Auto 2x step for 60fps source animations rendered at <=35fps: 2x faster AND preserves 1.0x playback speed
-            step = 2 if (src_rate >= 50.0 and args.fps <= 35 and frame_count >= 4) else 1
+            step = 1
         rendered_frames = max(1, (frame_count + step - 1) // step)
 
         entry = {
@@ -911,6 +915,7 @@ def main() -> None:
             "frame_step": step,
             "frame_count": frame_count,
             "rendered_frames": rendered_frames,
+            "source_fps": round(src_rate, 3) if src_rate > 0 else None,
             "fps": args.fps,
             "summary_label": summary_label,
             "status": "pending",

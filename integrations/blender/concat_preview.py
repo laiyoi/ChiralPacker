@@ -71,6 +71,7 @@ def encode_clip_with_label(
     fontfile: str,
     fontsize: int,
     prefer_nvenc: bool,
+    target_fps: int = 30,
 ) -> tuple[bool, bool]:
     """Returns (success, used_nvenc)."""
     text_esc = escape_drawtext(label_text)
@@ -100,6 +101,7 @@ def encode_clip_with_label(
             ffmpeg, "-y",
             "-i", str(src_video),
             "-vf", drawtext,
+            "-r", str(target_fps),
             *enc_args,
             "-an",
             "-pix_fmt", "yuv420p",
@@ -168,7 +170,7 @@ def main() -> int:
         label = f"{line1}\n{line2}"
 
         print(f"  [{i}/{total}] {src.name}")
-        ok, _ = encode_clip_with_label(ffmpeg, src, dst, label, fontfile, args.fontsize, prefer_nvenc)
+        ok, _ = encode_clip_with_label(ffmpeg, src, dst, label, fontfile, args.fontsize, prefer_nvenc, target_fps=fps)
         return i, (dst if ok else None)
 
     max_workers = min(4, max(1, total))
