@@ -55,19 +55,26 @@ public static class ModelExporter
 
         var loaded = BatchReadObjects(game, neededIds, ct);
 
-        // Determine which meshes belong to LOD1+ so we only export LOD0 by default (unless allLods == true)
+        // Determine which meshes belong to LOD1+ so we only export LOD0 by default (unless allLods == true).
+        // Recursively expand nested MultiMeshResource / LodMeshResource containers so LOD1+ sub-meshes
+        // inside a MultiMeshResource are properly excluded while protecting any mesh shared by LOD0.
+        var lod0Meshes = new HashSet<ObjectId>();
         var nonLod0Meshes = new HashSet<ObjectId>();
         if (!allLods)
         {
             foreach (var obj in loaded.Values.Where(o => o.Type.Name == "LodMeshResource"))
             {
                 var runtimeMeshes = obj.GetList("RuntimeMeshes");
-                for (var i = 1; i < runtimeMeshes.Count; i++)
+                for (var i = 0; i < runtimeMeshes.Count; i++)
                 {
                     if (runtimeMeshes[i] is TypedObject part && part["Mesh"] is ObjectRef mr)
-                        nonLod0Meshes.Add(mr.Id);
+                    {
+                        var targetSet = i == 0 ? lod0Meshes : nonLod0Meshes;
+                        CollectNestedMeshIds(mr.Id, loaded, targetSet, depth: 0);
+                    }
                 }
             }
+            nonLod0Meshes.ExceptWith(lod0Meshes);
         }
 
         // Collect concrete mesh jobs
@@ -676,6 +683,25 @@ public static class ModelExporter
 
     private static int SignExtend10(uint v) => (v & 0x200u) != 0 ? (int)(v | 0xFFFFFC00u) : (int)v;
     private static float SignExtend2(uint v) => v switch { 0 => 0f, 1 => 1f, 2 => -1f, _ => -1f };
+
+    private static void CollectNestedMeshIds(ObjectId id, Dictionary<ObjectId, TypedObject> loaded, HashSet<ObjectId> output, int depth)
+    {
+        if (depth > 6 || !output.Add(id)) return;
+        if (!loaded.TryGetValue(id, out var obj)) return;
+
+        if (obj.Type.Name == "MultiMeshResource")
+        {
+            foreach (var item in obj.GetList("Meshes"))
+                if (item is ObjectRef mr)
+                    CollectNestedMeshIds(mr.Id, loaded, output, depth + 1);
+        }
+        else if (obj.Type.Name == "LodMeshResource")
+        {
+            foreach (var rm in obj.GetList("RuntimeMeshes").OfType<TypedObject>())
+                if (rm["Mesh"] is ObjectRef mr)
+                    CollectNestedMeshIds(mr.Id, loaded, output, depth + 1);
+        }
+    }
 
     private static List<ObjectId> ExtractRefList(object? value)
     {
