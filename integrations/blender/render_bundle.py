@@ -55,6 +55,7 @@ def main() -> int:
     p.add_argument("--samples", type=int, default=4, help="EEVEE samples (default: 4).")
     p.add_argument("--frame-step", type=int, default=0, help="Frame step (0 = auto: 2 for >=50fps source clips at <=35fps, else 1).")
     p.add_argument("--no-shadows", action="store_true", help="Disable EEVEE shadows for extra render speed.")
+    p.add_argument("--show-untextured", action="store_true", help="Keep untextured helper/FX white-card meshes visible.")
     p.add_argument("--workers", type=int, default=3, help="Number of parallel Blender render worker processes (default: 3).")
     p.add_argument("--cam-azimuth", type=float, default=32.0, help="Camera azimuth degrees (default: 32).")
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation degrees (default: 18).")
@@ -97,6 +98,8 @@ def main() -> int:
         ]
         if args.no_shadows:
             common_args.append("--no-shadows")
+        if args.show_untextured:
+            common_args.append("--show-untextured")
         if args.no_orbit:
             common_args.append("--no-orbit")
         if args.cast:

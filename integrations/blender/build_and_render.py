@@ -44,6 +44,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--samples", type=int, default=4, help="EEVEE TAA render samples (default: 4).")
     p.add_argument("--frame-step", type=int, default=0, help="Frame step (0 = auto: 2 for >=50fps source clips rendered at <=35fps, else 1).")
     p.add_argument("--no-shadows", action="store_true", help="Disable EEVEE shadows for extra render speed.")
+    p.add_argument("--show-untextured", action="store_true", help="Keep untextured/helper white-card meshes visible (hidden by default).")
     p.add_argument("--cam-azimuth", type=float, default=32.0, help="Camera horizontal azimuth angle in degrees (default: 32).")
     p.add_argument("--cam-elevation", type=float, default=18.0, help="Camera elevation angle in degrees (default: 18).")
     p.add_argument("--cam-distance-scale", type=float, default=1.0, help="Multiplier on auto-fitted camera distance (default: 1.0, targets ~70%% frame fill).")
@@ -296,6 +297,43 @@ def setup_materials_from_json(bundle_dir: Path) -> int:
 # ============================================================
 # Auto bounding-box camera & studio lighting
 # ============================================================
+
+def hide_untextured_helper_meshes() -> int:
+    """
+    Hide meshes whose materials have no image texture nodes (typically Decima shadow/depth proxies,
+    PackedColorMask=0 occluders, or HLSL-only VFX/tar cards). Safety guard: skip if no textured mesh exists.
+    """
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    if not meshes:
+        return 0
+
+    def mat_has_image(mat: bpy.types.Material | None) -> bool:
+        if mat is None or not mat.node_tree:
+            return False
+        return any(n.type == "TEX_IMAGE" and n.image is not None for n in mat.node_tree.nodes)
+
+    textured_meshes = []
+    untextured_meshes = []
+    for m in meshes:
+        mats = [s.material for s in m.material_slots if s.material is not None]
+        if any(mat_has_image(mt) for mt in mats):
+            textured_meshes.append(m)
+        else:
+            untextured_meshes.append(m)
+
+    if not textured_meshes or not untextured_meshes:
+        return 0
+
+    for m in untextured_meshes:
+        m.hide_viewport = True
+        m.hide_render = True
+        try:
+            m.hide_set(True)
+        except Exception:
+            pass
+    print(f"[Step 2.5] Auto-hid {len(untextured_meshes)}/{len(meshes)} untextured helper/FX mesh(es) (pass --show-untextured to keep visible).")
+    return len(untextured_meshes)
+
 
 def compute_mesh_bounds() -> tuple[Vector, Vector, Vector, float, list[Vector]]:
     bpy.context.view_layer.update()
@@ -776,6 +814,8 @@ def main() -> None:
         cast_path = find_cast_file(bundle_dir, args.cast)
         import_cast(cast_path)
         setup_materials_from_json(bundle_dir)
+        if not args.show_untextured:
+            hide_untextured_helper_meshes()
         setup_world_lights_and_camera(
             azimuth_deg=args.cam_azimuth,
             elevation_deg=args.cam_elevation,
