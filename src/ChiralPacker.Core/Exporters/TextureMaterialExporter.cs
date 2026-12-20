@@ -668,9 +668,14 @@ public static class TextureMaterialExporter
                 var key = $"ts:{id}:{u.SemanticType}";
                 if (!seen.Add(key)) continue;
 
-                pbrSlots.TryAdd(u.SemanticType, u.PngPath);
-                if (u.ConstantRgba is not null)
-                    constSlots.TryAdd(u.SemanticType, u.ConstantRgba);
+                var isPlaceholder = u.ArtistPath.Contains("placeholder", StringComparison.OrdinalIgnoreCase)
+                    || u.PngPath.Contains("placeholder", StringComparison.OrdinalIgnoreCase);
+                if (!isPlaceholder)
+                {
+                    pbrSlots.TryAdd(u.SemanticType, u.PngPath);
+                    if (u.ConstantRgba is not null)
+                        constSlots.TryAdd(u.SemanticType, u.ConstantRgba);
+                }
 
                 slots.Add(new MaterialTextureSlot(
                     SlotName: $"{slotPath}.{u.SemanticType}",

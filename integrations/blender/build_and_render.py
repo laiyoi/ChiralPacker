@@ -154,8 +154,15 @@ def get_bsdf_input(bsdf: bpy.types.Node, *names: str) -> bpy.types.NodeSocket | 
     return None
 
 
-def resolve_slot_path(bundle_dir: Path, rel_path: str | None) -> Path | None:
+def is_placeholder_texture_path(rel_path: str | None) -> bool:
     if not rel_path:
+        return True
+    name = Path(rel_path).name.lower()
+    return "placeholder" in name
+
+
+def resolve_slot_path(bundle_dir: Path, rel_path: str | None) -> Path | None:
+    if not rel_path or is_placeholder_texture_path(rel_path):
         return None
     p = (bundle_dir / rel_path).resolve()
     return p if p.exists() else None
