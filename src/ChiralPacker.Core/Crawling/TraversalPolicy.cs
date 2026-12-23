@@ -94,7 +94,15 @@ public static class TraversalPolicy
         if (typeName.Contains("Light", StringComparison.OrdinalIgnoreCase) ||
             typeName.Contains("Particle", StringComparison.OrdinalIgnoreCase) ||
             typeName.Contains("LensFlare", StringComparison.OrdinalIgnoreCase) ||
-            typeName.Contains("Vfx", StringComparison.OrdinalIgnoreCase))
+            typeName.Contains("Vfx", StringComparison.OrdinalIgnoreCase) ||
+            typeName.Contains("EffectComponent", StringComparison.OrdinalIgnoreCase) ||
+            typeName.Contains("ArtPartsEffect", StringComparison.OrdinalIgnoreCase) ||
+            typeName.Contains("WaterEffect", StringComparison.OrdinalIgnoreCase) ||
+            typeName.Contains("ImpactEffect", StringComparison.OrdinalIgnoreCase) ||
+            typeName.Contains("OdradekEffect", StringComparison.OrdinalIgnoreCase) ||
+            typeName.Contains("Curve", StringComparison.OrdinalIgnoreCase) ||
+            typeName.Equals("Gradient", StringComparison.Ordinal) ||
+            typeName.EndsWith("Gradient", StringComparison.Ordinal))
             return AssetCategory.LightAndFx;
 
         if (typeName.Contains("NodeGraph", StringComparison.OrdinalIgnoreCase) ||
@@ -123,13 +131,22 @@ public static class TraversalPolicy
                 return TraversalDecision.StopAndSkip;
         }
 
-        // Leaf binary/media resources: record & inspect metadata, do not crawl outward.
+        // Leaf binary/media/fact-primitive resources: record & inspect metadata, do not crawl outward.
         if (typeName is "Texture" or "TextureList" or "UITexture" or "UITextureFrames"
             or "VertexArrayResource" or "IndexArrayResource" or "DataBufferResource"
             or "ShaderResource" or "WwiseID" or "WwiseBankResource" or "WwiseWemResource"
-            or "Skeleton" or "SkeletonResource")
+            or "Skeleton" or "SkeletonResource"
+            or "BooleanFact" or "FloatFact" or "IntFact" or "StringFact" or "EnumFactEntry")
         {
             return TraversalDecision.LeafOnly;
+        }
+
+        // Fact declaration/value chains (InitialFactsComponentResource -> *FactValue -> EnumFact -> EnumFactDefinition -> EnumFactEntry):
+        // strictly downward data definitions with no outward scene/entity links.
+        if (typeName is "InitialFactsComponentResource" or "EnumFact" or "EnumFactDefinition"
+            || typeName.EndsWith("FactValue", StringComparison.Ordinal))
+        {
+            return TraversalDecision.DeepFollow;
         }
 
         return category switch
@@ -143,7 +160,7 @@ public static class TraversalPolicy
                 ? TraversalDecision.DeepFollow
                 : TraversalDecision.StopAndSkip,
             AssetCategory.Component => TraversalDecision.BoundedProbe,
-            AssetCategory.LightAndFx => TraversalDecision.BoundedProbe,
+            AssetCategory.LightAndFx => TraversalDecision.DeepFollow,
             AssetCategory.NodeGraph => TraversalDecision.BoundedProbe,
             AssetCategory.Config => TraversalDecision.BoundedProbe,
             _ => TraversalDecision.BoundedProbe

@@ -46,12 +46,14 @@ public static class EntityLogicExporter
     {
         var rawEntDir = Path.Combine(outputRoot, "raw_entity_json");
         var compDir = Path.Combine(rawEntDir, "components");
+        var rigAndFactsDir = Path.Combine(rawEntDir, "rig_and_facts");
         Directory.CreateDirectory(compDir);
 
         var logicNodes = crawl.Nodes
-            .Where(n => n.Category is "Entity" or "Component" or "Config" or "NodeGraph"
+            .Where(n => n.Category is "Entity" or "Component" or "Config" or "NodeGraph" or "Skeleton"
                         || n.TypeName is "ModelPartResource" or "LodMeshResource" or "MultiMeshResource"
-                        || n.TypeName.Contains("GraphProgramResource", StringComparison.Ordinal))
+                        || n.TypeName.Contains("GraphProgramResource", StringComparison.Ordinal)
+                        || IsAuxiliaryRigOrFactNode(n))
             .ToList();
 
         var loaded = BatchReadObjects(game, logicNodes.Select(n => new ObjectId(n.GroupId, n.ObjectIndex)).Distinct().ToList(), ct);
@@ -119,6 +121,35 @@ public static class EntityLogicExporter
                 ["json_path"] = Path.GetRelativePath(outputRoot, abs).Replace('\\', '/'),
                 ["semantic_properties"] = extracted
             });
+        }
+
+        // 1.5 Export already-crawled Skeleton / SkeletonHelpers / ArtPartsModel / Mover / Fact raw JSONs
+        var rigAndFactSummaries = new List<Dictionary<string, object?>>();
+        var rigAndFactNodes = logicNodes
+            .Where(n => n.Category == "Skeleton" || IsAuxiliaryRigOrFactNode(n))
+            .ToList();
+        if (rigAndFactNodes.Count > 0)
+        {
+            Directory.CreateDirectory(rigAndFactsDir);
+            foreach (var node in rigAndFactNodes)
+            {
+                ct.ThrowIfCancellationRequested();
+                var oid = new ObjectId(node.GroupId, node.ObjectIndex);
+                if (!loaded.TryGetValue(oid, out var obj)) continue;
+
+                var abs = Path.Combine(rigAndFactsDir, $"{node.TypeName}_{oid.GroupId}_{oid.ObjectIndex}.json");
+                if (!File.Exists(abs))
+                    File.WriteAllText(abs, JsonExporter.Export(obj), PackerJson.Utf8NoBom);
+
+                rigAndFactSummaries.Add(new Dictionary<string, object?>
+                {
+                    ["object_id"] = oid.ToString(),
+                    ["type_name"] = node.TypeName,
+                    ["category"] = node.Category,
+                    ["ref_chain"] = node.RefChain,
+                    ["json_path"] = Path.GetRelativePath(outputRoot, abs).Replace('\\', '/')
+                });
+            }
         }
 
         // 2. Build generic ModelPartResource -> concrete Mesh ObjectId name map
@@ -241,9 +272,11 @@ public static class EntityLogicExporter
         {
             schema_version = 1,
             component_count = componentSummaries.Count,
+            rig_and_fact_count = rigAndFactSummaries.Count,
             semantic_property_count = semPropCount,
             model_parts = partInfos,
-            components = componentSummaries
+            components = componentSummaries,
+            rig_and_facts = rigAndFactSummaries
         });
 
         PackerJson.WriteFile(Path.Combine(rawEntDir, "material_visibility_controllers.json"), new
@@ -262,7 +295,7 @@ public static class EntityLogicExporter
             references = rootIncomingRefs
         });
 
-        log?.Invoke($"Entity logic exported: {compCount} component JSONs, {semPropCount} light/visibility/shader properties, {meshToPartName.Count} named mesh parts, {reverseControllers.Count} material/part reverse-refs, {rootIncomingRefs.Count} root incoming refs, {graphEntryPoints.Count} graph entry points");
+        log?.Invoke($"Entity logic exported: {compCount} component JSONs, {rigAndFactSummaries.Count} rig/fact JSONs, {semPropCount} light/visibility/shader properties, {meshToPartName.Count} named mesh parts, {reverseControllers.Count} material/part reverse-refs, {rootIncomingRefs.Count} root incoming refs, {graphEntryPoints.Count} graph entry points");
         return new EntityLogicExportResult(
             compCount,
             semPropCount,
@@ -338,6 +371,19 @@ public static class EntityLogicExporter
         }
         return val.ToString();
     }
+
+    private static bool IsAuxiliaryRigOrFactNode(CrawledNode n) =>
+        n.TypeName is "ArtPartsModelResource" or "ArtPartsDataResource"
+            or "EnumFactDefinition" or "EnumFactEntry"
+            or "NodeConstantsResource" or "GraphAnimationManagerResource"
+            or "RuntimeAnimationStateResource" or "AnimationEventPayloadSet"
+        || n.TypeName.Contains("GraphProgramResource", StringComparison.Ordinal)
+        || n.TypeName.Contains("AnimationSetSelector", StringComparison.Ordinal)
+        || n.TypeName.StartsWith("SkeletonAnimationEvent", StringComparison.Ordinal)
+        || n.TypeName.EndsWith("MoverResource", StringComparison.Ordinal)
+        || n.TypeName.EndsWith("Fact", StringComparison.Ordinal)
+        || n.TypeName.EndsWith("FactValue", StringComparison.Ordinal)
+        || n.TypeName.EndsWith("FactConditionResource", StringComparison.Ordinal);
 
     private static Dictionary<ObjectId, TypedObject> BatchReadObjects(DecimaGame game, List<ObjectId> ids, CancellationToken ct)
     {

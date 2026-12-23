@@ -22,6 +22,7 @@ public static class FxExporter
     public static bool IsFxRefChain(string refChain) =>
         refChain.Contains("Particle", StringComparison.OrdinalIgnoreCase) ||
         refChain.Contains("EffectComponent", StringComparison.OrdinalIgnoreCase) ||
+        refChain.Contains("ArtPartsEffect", StringComparison.OrdinalIgnoreCase) ||
         refChain.Contains("Vfx", StringComparison.OrdinalIgnoreCase) ||
         refChain.Contains("LensFlare", StringComparison.OrdinalIgnoreCase) ||
         refChain.Contains("WaterEffect", StringComparison.OrdinalIgnoreCase) ||

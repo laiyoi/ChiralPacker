@@ -8,6 +8,7 @@ output/
 *.suo
 *.log
 *.txtp
+*.pyc
 
 # Downloaded external tool binaries (fetched via `chiralpacker setup-tools` or user-supplied)
 tools/vgmstream/
