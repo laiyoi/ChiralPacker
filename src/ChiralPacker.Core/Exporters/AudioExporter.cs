@@ -42,7 +42,8 @@ public static class AudioExporter
         AudioExportOptions? options = null,
         Action<string>? log = null,
         CancellationToken ct = default,
-        WwiseBankIndexer? preloadedBankIndexer = null)
+        WwiseBankIndexer? preloadedBankIndexer = null,
+        IReadOnlyList<string>? extraAudioRootIds = null)
     {
         options ??= new AudioExportOptions();
 
@@ -57,14 +58,25 @@ public static class AudioExporter
         foreach (var d in new[] { wemDir, txtpOutDir, eventsWavDir, graphJsonDir })
             Directory.CreateDirectory(d);
 
-        // 1. Collect all WwiseIDs & GraphSoundResources from crawl
-        var audioIds = crawl.Nodes
-            .Where(n => n.Category == "Audio" || n.TypeName is "MorphemeEventMappingsResource" or "SkeletonAnimationEventSound")
-            .Select(n => new ObjectId(n.GroupId, n.ObjectIndex))
-            .Distinct()
-            .ToList();
+        // 1. Collect all WwiseIDs & GraphSoundResources from crawl (+ any animation-discovered sound events)
+        var refChainsById = new Dictionary<ObjectId, string>();
+        var audioIdSet = new HashSet<ObjectId>();
+        foreach (var n in crawl.Nodes.Where(n => n.Category == "Audio" || n.TypeName is "MorphemeEventMappingsResource" or "SkeletonAnimationEventSound"))
+        {
+            var oid = new ObjectId(n.GroupId, n.ObjectIndex);
+            audioIdSet.Add(oid);
+            refChainsById.TryAdd(oid, n.RefChain);
+        }
 
-        var loaded = BatchReadObjects(game, audioIds, ct);
+        var loaded = BatchReadObjects(game, audioIdSet.ToList(), ct);
+
+        // Expand any extra audio roots (e.g. SkeletonAnimationEventSound payloads discovered via skeleton reverse-ref)
+        if (extraAudioRootIds is { Count: > 0 })
+        {
+            var extraAdded = ExpandExtraAudioRoots(game, extraAudioRootIds, loaded, refChainsById, ct);
+            if (extraAdded > 0)
+                log?.Invoke($"  Expanded {extraAdded} additional audio object(s) from {extraAudioRootIds.Count} animation sound event payload(s)");
+        }
 
         // Export audio_graph_json/
         foreach (var (oid, obj) in loaded)
@@ -78,25 +90,26 @@ public static class AudioExporter
         var eventMeta = new Dictionary<uint, (List<string> Names, List<string> WwiseIdCoords, List<string> RefChains)>();
         var unresolved = new List<Dictionary<string, object?>>();
 
-        foreach (var node in crawl.Nodes.Where(n => n.TypeName == "WwiseID"))
+        foreach (var (oid, obj) in loaded.Where(kv => kv.Value.Type.Name == "WwiseID"))
         {
-            var oid = new ObjectId(node.GroupId, node.ObjectIndex);
-            if (!loaded.TryGetValue(oid, out var obj) || obj["Id"] is not int rawId) continue;
+            if (obj["Id"] is not int rawId) continue;
             var uid = unchecked((uint)rawId);
             if (uid == 0) continue;
 
             if (!eventMeta.TryGetValue(uid, out var entry))
                 eventMeta[uid] = entry = ([], [], []);
-            entry.WwiseIdCoords.Add(oid.ToString());
-            entry.RefChains.Add(node.RefChain);
+            var coord = oid.ToString();
+            if (!entry.WwiseIdCoords.Contains(coord))
+                entry.WwiseIdCoords.Add(coord);
+            if (refChainsById.TryGetValue(oid, out var rc) && !entry.RefChains.Contains(rc))
+                entry.RefChains.Add(rc);
         }
 
         // Enrich with GraphSoundResource ResourceNames
-        foreach (var node in crawl.Nodes.Where(n => n.TypeName == "GraphSoundResource"))
+        foreach (var (oid, gs) in loaded.Where(kv => kv.Value.Type.Name == "GraphSoundResource"))
         {
-            var oid = new ObjectId(node.GroupId, node.ObjectIndex);
-            if (!loaded.TryGetValue(oid, out var gs)) continue;
             var rname = gs.Get<string>("ResourceName") ?? $"GraphSound_{oid.GroupId}_{oid.ObjectIndex}";
+            var rc = refChainsById.GetValueOrDefault(oid, oid.ToString());
 
             // Trace GraphSound -> GraphProgram -> NodeConstants -> WwiseID
             var hitIds = TraceGraphSoundWwiseIds(gs, loaded);
@@ -106,7 +119,7 @@ public static class AudioExporter
                 {
                     ["source_id"] = oid.ToString(),
                     ["resource_name"] = rname,
-                    ["ref_chain"] = node.RefChain,
+                    ["ref_chain"] = rc,
                     ["status"] = "unresolved",
                     ["evidence"] = "exact_reference",
                     ["unresolved_reason"] = "GraphSoundResource resolved to 0 WwiseID references"
@@ -403,6 +416,65 @@ public static class AudioExporter
         {
             foreach (var item in list) CollectRefs(item, output);
         }
+    }
+
+    private static int ExpandExtraAudioRoots(
+        DecimaGame game,
+        IReadOnlyList<string> extraRootIds,
+        Dictionary<ObjectId, TypedObject> loaded,
+        Dictionary<ObjectId, string> refChainsById,
+        CancellationToken ct)
+    {
+        var visited = new HashSet<ObjectId>(loaded.Keys);
+        var frontier = new List<(ObjectId Id, string RefChain)>();
+        foreach (var raw in extraRootIds)
+        {
+            var parts = raw.Split(':');
+            if (parts.Length != 2 || !int.TryParse(parts[0], out var g) || !int.TryParse(parts[1], out var idx))
+                continue;
+            var oid = new ObjectId(g, idx);
+            if (!game.Graph.TryGroup(g, out var grp) || idx < 0 || idx >= grp.Types.Count) continue;
+            var rc = $"anim_sound_event -> {oid}({grp.Types[idx].Name})";
+            refChainsById.TryAdd(oid, rc);
+            if (visited.Add(oid))
+                frontier.Add((oid, rc));
+        }
+
+        var added = 0;
+        for (var depth = 0; depth < 6 && frontier.Count > 0; depth++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var waveBatch = BatchReadObjects(game, frontier.Select(x => x.Id).Distinct().ToList(), ct);
+            var nextFrontier = new List<(ObjectId Id, string RefChain)>();
+
+            foreach (var (oid, rc) in frontier)
+            {
+                if (!waveBatch.TryGetValue(oid, out var obj)) continue;
+                if (loaded.TryAdd(oid, obj)) added++;
+                if (obj.Type.Name is "WwiseID" or "WwiseBankResource" or "WwiseWemResource") continue;
+
+                var refs = new List<ObjectId>();
+                CollectRefs(obj, refs);
+                foreach (var tid in refs)
+                {
+                    if (!game.Graph.TryGroup(tid.GroupId, out var tg) || tid.ObjectIndex < 0 || tid.ObjectIndex >= tg.Types.Count)
+                        continue;
+                    var tt = tg.Types[tid.ObjectIndex].Name;
+                    var isAudio = TraversalPolicy.Categorize(tt) == AssetCategory.Audio
+                                  || tt is "SkeletonAnimationEventSound" or "MorphemeEventMappingsResource";
+                    if (!isAudio) continue;
+
+                    var nextRc = $"{rc} -> {tid}({tt})";
+                    refChainsById.TryAdd(tid, nextRc);
+                    if (visited.Add(tid))
+                        nextFrontier.Add((tid, nextRc));
+                }
+            }
+
+            frontier = nextFrontier;
+        }
+
+        return added;
     }
 
     private static Dictionary<ObjectId, TypedObject> BatchReadObjects(DecimaGame game, List<ObjectId> ids, CancellationToken ct)

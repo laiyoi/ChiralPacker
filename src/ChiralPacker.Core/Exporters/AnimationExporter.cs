@@ -13,7 +13,8 @@ public sealed record AnimationExportResult(
     int RawEdgeSaved,
     bool EdgeAnimToolchainAvailable,
     List<string> DiscoveredEventLabels,
-    int SkeletonReverseAnimations = 0);
+    int SkeletonReverseAnimations = 0,
+    List<string>? DiscoveredSoundEventIds = null);
 
 /// <summary>
 /// Exports DSSimpleAnimationComponentResource (preserving 0..N-1 index order), standalone SkeletonAnimationResource,
@@ -48,6 +49,7 @@ public static class AnimationExporter
         var componentsOut = new List<Dictionary<string, object?>>();
         var allAnimsToDecode = new List<(string LabelPrefix, int? Index, AnimationInspector.AnimationInfo Info)>();
         var discoveredLabels = new HashSet<string>(StringComparer.Ordinal);
+        var discoveredSoundEventIds = new HashSet<string>(StringComparer.Ordinal);
 
         for (var ci = 0; ci < compNodes.Count; ci++)
         {
@@ -61,7 +63,7 @@ public static class AnimationExporter
             {
                 coveredAnimIds.Add(a.Id);
                 allAnimsToDecode.Add(($"comp{ci}_{a.Index:D3}", a.Index, a));
-                animEntries.Add(BuildAnimMapEntry(game, a, discoveredLabels));
+                animEntries.Add(BuildAnimMapEntry(game, a, discoveredLabels, discoveredSoundEventIds));
             }
 
             componentsOut.Add(new Dictionary<string, object?>
@@ -83,7 +85,7 @@ public static class AnimationExporter
             if (!coveredAnimIds.Add(aid)) continue;
             var info = AnimationInspector.InspectAnimation(game, aid);
             allAnimsToDecode.Add(("standalone", null, info));
-            standaloneOut.Add(BuildAnimMapEntry(game, info, discoveredLabels));
+            standaloneOut.Add(BuildAnimMapEntry(game, info, discoveredLabels, discoveredSoundEventIds));
         }
 
         // 2.5 Reverse-discover SkeletonAnimationResources referencing any crawled Skeleton (deduplicated against coveredAnimIds)
@@ -107,7 +109,7 @@ public static class AnimationExporter
                     if (!coveredAnimIds.Add(aid)) continue;
                     var info = AnimationInspector.InspectAnimation(game, aid);
                     allAnimsToDecode.Add(("skelref", null, info));
-                    skeletonReverseOut.Add(BuildAnimMapEntry(game, info, discoveredLabels));
+                    skeletonReverseOut.Add(BuildAnimMapEntry(game, info, discoveredLabels, discoveredSoundEventIds));
                 }
             }
         }
@@ -207,11 +209,16 @@ public static class AnimationExporter
             skeleton_reverse_animations = skeletonReverseOut
         });
 
-        log?.Invoke($"Animations exported: {allAnimsToDecode.Count} clips ({compNodes.Count} components, {standaloneOut.Count} standalone, {skeletonReverseOut.Count} via skeleton reverse-ref), {smdCount} SMD converted, {rawSaved} raw EdgeAnim files, {labelList.Count} distinct event labels");
-        return new AnimationExportResult(compNodes.Count, allAnimsToDecode.Count, smdCount, rawSaved, hasEdgeTools, labelList, skeletonReverseOut.Count);
+        var soundEventIdList = discoveredSoundEventIds.OrderBy(x => x, StringComparer.Ordinal).ToList();
+        log?.Invoke($"Animations exported: {allAnimsToDecode.Count} clips ({compNodes.Count} components, {standaloneOut.Count} standalone, {skeletonReverseOut.Count} via skeleton reverse-ref), {smdCount} SMD converted, {rawSaved} raw EdgeAnim files, {labelList.Count} distinct event labels, {soundEventIdList.Count} sound event payload(s)");
+        return new AnimationExportResult(compNodes.Count, allAnimsToDecode.Count, smdCount, rawSaved, hasEdgeTools, labelList, skeletonReverseOut.Count, soundEventIdList);
     }
 
-    private static Dictionary<string, object?> BuildAnimMapEntry(DecimaGame game, AnimationInspector.AnimationInfo a, HashSet<string> discoveredLabels)
+    private static Dictionary<string, object?> BuildAnimMapEntry(
+        DecimaGame game,
+        AnimationInspector.AnimationInfo a,
+        HashSet<string> discoveredLabels,
+        HashSet<string> discoveredSoundEventIds)
     {
         var enrichedEvents = new List<Dictionary<string, object?>>();
         foreach (var e in a.Events)
@@ -219,7 +226,11 @@ public static class AnimationExporter
             string? label = e.Text;
             Dictionary<string, object?>? payloadFields = null;
 
-            if (e.PayloadType != "SkeletonAnimationEventSound")
+            if (e.PayloadType == "SkeletonAnimationEventSound")
+            {
+                discoveredSoundEventIds.Add(e.PayloadId.ToString());
+            }
+            else
             {
                 try
                 {

@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using ChiralPacker.Core.Config;
 using ChiralPacker.Core.Crawling;
+using ChiralPacker.Core.Streaming;
 using OdradekSharp.Ds2;
 using OdradekSharp.Export;
 using OdradekSharp.Rtti;
@@ -10,7 +12,9 @@ public sealed record FxExportResult(
     int ParticleAndLightConfigs,
     int RenderEffectsExported,
     int CurvesAndGradientsExported,
-    int FxTexturesLinked);
+    int FxTexturesLinked,
+    int ShadersExported = 0,
+    int ShaderStreamsExported = 0);
 
 /// <summary>
 /// Exports VFX / Particle / Light configurations, associated RenderEffectResource JSONs,
@@ -39,19 +43,21 @@ public static class FxExporter
         var fxNodes = crawl.Nodes.Where(IsParticleOrLightNode).ToList();
         var curveNodes = crawl.Nodes.Where(IsCurveOrGradientNode).ToList();
         var renderEffectNodes = crawl.Nodes.Where(n => n.TypeName == "RenderEffectResource").ToList();
+        var shaderNodes = crawl.Nodes.Where(n => n.TypeName == "ShaderResource").ToList();
 
-        if (fxNodes.Count == 0 && curveNodes.Count == 0 && renderEffectNodes.Count == 0)
-            return new FxExportResult(0, 0, 0, 0);
+        if (fxNodes.Count == 0 && curveNodes.Count == 0 && renderEffectNodes.Count == 0 && shaderNodes.Count == 0)
+            return new FxExportResult(0, 0, 0, 0, 0, 0);
 
         var fxRoot = Path.Combine(outputRoot, "fx");
         var particleJsonDir = Path.Combine(fxRoot, "particle_json");
         var renderEffectJsonDir = Path.Combine(fxRoot, "render_effect_json");
         var curvesJsonDir = Path.Combine(fxRoot, "curves_json");
+        var shadersDir = Path.Combine(fxRoot, "shaders");
         Directory.CreateDirectory(particleJsonDir);
         Directory.CreateDirectory(renderEffectJsonDir);
         Directory.CreateDirectory(curvesJsonDir);
 
-        var allIds = fxNodes.Concat(curveNodes).Concat(renderEffectNodes)
+        var allIds = fxNodes.Concat(curveNodes).Concat(renderEffectNodes).Concat(shaderNodes)
             .Select(n => new ObjectId(n.GroupId, n.ObjectIndex))
             .Distinct()
             .ToList();
@@ -191,6 +197,93 @@ public static class FxExporter
             });
         }
 
+        // 4. Export ShaderResource JSON descriptors + deduplicated streaming binary payloads
+        var shaderCount = 0;
+        var shaderStreamCount = 0;
+        var shaderItems = new List<Dictionary<string, object?>>();
+        var writtenStreamByLocator = new Dictionary<string, (string RelPath, int Length, string Sha256)>(StringComparer.Ordinal);
+        if (shaderNodes.Count > 0)
+        {
+            Directory.CreateDirectory(shadersDir);
+            foreach (var node in shaderNodes)
+            {
+                ct.ThrowIfCancellationRequested();
+                var oid = new ObjectId(node.GroupId, node.ObjectIndex);
+                if (!loaded.TryGetValue(oid, out var obj)) continue;
+
+                var jsonAbs = Path.Combine(shadersDir, $"ShaderResource_{oid.GroupId}_{oid.ObjectIndex}.json");
+                if (!File.Exists(jsonAbs))
+                {
+                    File.WriteAllText(jsonAbs, JsonExporter.Export(obj), PackerJson.Utf8NoBom);
+                    shaderCount++;
+                }
+
+                var ds = obj["StreamingDataSource"] as TypedObject;
+                var locator = ds?["Locator"]?.ToString();
+                var channel = ds?["Channel"]?.ToString();
+                var declaredLen = ds is not null && ds.Fields.TryGetValue("Length", out var lv) && lv is not null
+                    ? Convert.ToInt32(lv)
+                    : 0;
+
+                string? streamRel = null;
+                int actualLen = 0;
+                string? streamSha = null;
+                string streamStatus;
+
+                if (ds is null || string.IsNullOrWhiteSpace(locator) || declaredLen <= 0)
+                {
+                    streamStatus = "no_streaming_payload";
+                }
+                else if (writtenStreamByLocator.TryGetValue(locator, out var cachedStream))
+                {
+                    streamRel = cachedStream.RelPath;
+                    actualLen = cachedStream.Length;
+                    streamSha = cachedStream.Sha256;
+                    streamStatus = "exported_shared_locator_alias";
+                }
+                else
+                {
+                    try
+                    {
+                        var bytes = StreamingPayloadResolver.ReadDataSourceSafe(game, ds);
+                        if (bytes.Length > 0)
+                        {
+                            var binAbs = Path.Combine(shadersDir, $"shader_loc_{locator}.bin");
+                            File.WriteAllBytes(binAbs, bytes);
+                            streamRel = Path.GetRelativePath(outputRoot, binAbs).Replace('\\', '/');
+                            actualLen = bytes.Length;
+                            streamSha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                            writtenStreamByLocator[locator] = (streamRel, actualLen, streamSha);
+                            shaderStreamCount++;
+                            streamStatus = actualLen == declaredLen ? "exported_exact_length" : "exported_length_mismatch";
+                        }
+                        else
+                        {
+                            streamStatus = "read_empty";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        streamStatus = $"read_failed: {ex.Message}";
+                    }
+                }
+
+                shaderItems.Add(new Dictionary<string, object?>
+                {
+                    ["object_id"] = oid.ToString(),
+                    ["ref_chain"] = node.RefChain,
+                    ["json_path"] = Path.GetRelativePath(outputRoot, jsonAbs).Replace('\\', '/'),
+                    ["channel"] = channel,
+                    ["locator"] = locator,
+                    ["declared_length"] = declaredLen,
+                    ["actual_length"] = actualLen,
+                    ["stream_path"] = streamRel,
+                    ["stream_sha256"] = streamSha,
+                    ["stream_status"] = streamStatus
+                });
+            }
+        }
+
         PackerJson.WriteFile(Path.Combine(fxRoot, "fx_manifest.json"), new
         {
             schema_version = 1,
@@ -198,14 +291,17 @@ public static class FxExporter
             render_effect_count = reCount,
             curve_and_gradient_count = curveCount,
             fx_texture_count = fxTexturesLinked.Count,
+            shader_count = shaderCount,
+            shader_stream_count = shaderStreamCount,
             fx_textures = fxTexturesLinked.OrderBy(x => x).ToList(),
             fx_configs = fxItems,
             render_effects = reItems,
-            curves = curveItems
+            curves = curveItems,
+            shaders = shaderItems
         });
 
-        log?.Invoke($"FX exported -> fx/: {particleCount} particle/light configs, {reCount} RenderEffects, {curveCount} curves/gradients, {fxTexturesLinked.Count} FX textures");
-        return new FxExportResult(particleCount, reCount, curveCount, fxTexturesLinked.Count);
+        log?.Invoke($"FX exported -> fx/: {particleCount} particle/light configs, {reCount} RenderEffects, {curveCount} curves/gradients, {fxTexturesLinked.Count} FX textures, {shaderCount} shaders ({shaderStreamCount} unique streams)");
+        return new FxExportResult(particleCount, reCount, curveCount, fxTexturesLinked.Count, shaderCount, shaderStreamCount);
     }
 
     private static bool IsParticleOrLightNode(CrawledNode n) =>

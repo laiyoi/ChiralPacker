@@ -838,7 +838,7 @@ internal static class Program
                 RandomSamples = req.RandomSamples,
                 ExportHaptics = req.ExportHaptics,
                 ExportAudioLayers = req.ExportAudioLayers
-            }, log, ct, preloadedBankIndexer);
+            }, log, ct, preloadedBankIndexer, extraAudioRootIds: animRes?.DiscoveredSoundEventIds);
         }
 
         StateMachineExportResult? stateRes = null;
